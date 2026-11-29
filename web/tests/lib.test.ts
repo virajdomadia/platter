@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { add, count, drop, qtyOf, setQty, subtotal, type Cart } from "@/lib/cart";
-import { etaLabel, inr, km } from "@/lib/format";
+import { bandLabel, etaLabel, inr, km } from "@/lib/format";
 import { bearing, cumulative, decode, haversine, lerpAngle, project, slice } from "@/lib/geo";
 import { liveReducer, type Live } from "@/lib/stream";
 import type { OrderOut } from "@/lib/api";
@@ -65,6 +65,12 @@ describe("cart", () => {
 });
 
 describe("format", () => {
+  test("the measured band reads low to high and never inverts", () => {
+    expect(bandLabel([18 * 60 + 20, 23 * 60 + 40])).toBe("18–24 min");
+    expect(bandLabel([600, 300])).toBe("5–10 min");
+    expect(bandLabel([120, 120], "line")).toBe("≈ 2–3 min");
+  });
+
   test("money, distance, eta", () => {
     expect(inr(41400)).toBe("₹414");
     expect(inr(12345)).toBe("₹123.45");
@@ -104,7 +110,7 @@ describe("the tracking reducer", () => {
     let s = liveReducer(start, { type: "route", data: leg });
     s = liveReducer(s, { type: "route", data: { ...leg, leg_id: "l2" } });
     expect(s.order.legs.map((l) => l.leg_id)).toEqual(["l2"]);
-    s = liveReducer(s, { type: "eta", data: { order_id: "o1", eta_s: 300, method: "osrm", phase: "to_customer" } });
+    s = liveReducer(s, { type: "eta", data: { order_id: "o1", eta_s: 300, method: "osrm", phase: "to_customer", band: [240, 360] } });
     s = liveReducer(s, { type: "status", data: { order_id: "o1", status: "delivered", at: "2026-11-26T15:30:00Z" } });
     expect(s.eta).toBeNull();
   });

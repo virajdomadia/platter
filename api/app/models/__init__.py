@@ -153,6 +153,9 @@ class Restaurant(Base):
     # v2: real customers' ratings only (a demo visitor's never moves the public score).
     rating_sum: Mapped[int] = mapped_column(Integer, default=0)
     rating_count: Mapped[int] = mapped_column(Integer, default=0)
+    # v3: average ± SD of the last 20 accepted → ready (services/eta.py); null = too few yet.
+    prep_avg_s: Mapped[int | None] = mapped_column(Integer)
+    prep_sd_s: Mapped[int | None] = mapped_column(Integer)
     created_at: Mapped[dt.datetime] = _ts(False)
 
 
@@ -196,6 +199,8 @@ class Rider(Base):
         _enum(RiderStatus, "rider_status"), default=RiderStatus.available
     )
     speed_kmh: Mapped[float] = mapped_column(Numeric(4, 1), default=22.0)
+    # v3: the median speed of the rider's own last 10 drops (services/eta.py).
+    median_speed_mps: Mapped[float | None] = mapped_column(Numeric(5, 2))
     created_at: Mapped[dt.datetime] = _ts(False)
 
 
@@ -243,6 +248,8 @@ class Order(Base):
     razorpay_payment_id: Mapped[str | None] = mapped_column(Text)
     reject_reason: Mapped[str | None] = mapped_column(Text)
     is_demo: Mapped[bool] = mapped_column(Boolean, default=False)  # the customer's is_demo
+    # v3: 1 or 2 while stacked with another order from the same kitchen on one rider (drop order).
+    stack_seq: Mapped[int | None] = mapped_column(SmallInteger)
     created_at: Mapped[dt.datetime] = _ts(False)
     placed_at: Mapped[dt.datetime | None] = _ts()
     accepted_at: Mapped[dt.datetime | None] = _ts()
@@ -292,6 +299,9 @@ class RiderLeg(Base):
     started_at: Mapped[dt.datetime] = _ts(False)
     arrived_at: Mapped[dt.datetime | None] = _ts()
     ended_at: Mapped[dt.datetime | None] = _ts()
+    # v3: earlier doors along this leg, [{"at_m": metres}] (a stack's second drop rides via the
+    # first); the customer is shown only the polyline after the last one.
+    stops: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list)
 
 
 class Offer(Base):
@@ -305,6 +315,20 @@ class Offer(Base):
     expires_at: Mapped[dt.datetime] = _ts(False)
     created_at: Mapped[dt.datetime] = _ts(False)
     closed_at: Mapped[dt.datetime | None] = _ts()
+
+
+class EtaLog(Base):
+    """v3: the ETA promised when a phase began, and how long it really took (`actual_s`)."""
+
+    __tablename__ = "eta_log"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    order_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("orders.id", ondelete="CASCADE"))
+    phase: Mapped[str] = mapped_column(Text)  # accepted | picked_up
+    predicted_s: Mapped[int] = mapped_column(Integer)
+    low_s: Mapped[int] = mapped_column(Integer)
+    high_s: Mapped[int] = mapped_column(Integer)
+    at: Mapped[dt.datetime] = _ts(False)
+    actual_s: Mapped[int | None] = mapped_column(Integer)
 
 
 class PushSubscription(Base):

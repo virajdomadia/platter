@@ -1059,6 +1059,9 @@ export interface components {
             /** Age S */
             age_s: number;
             drop: components["schemas"]["Point"];
+            eta?: components["schemas"]["EtaOut"] | null;
+            /** Eta Error S */
+            eta_error_s?: number | null;
             /** Id */
             id: string;
             /** Legs */
@@ -1077,6 +1080,7 @@ export interface components {
             rider_id: string | null;
             /** Rider Name */
             rider_name: string | null;
+            stack?: components["schemas"]["StackOut"] | null;
             /**
              * Status
              * @enum {string}
@@ -1123,6 +1127,8 @@ export interface components {
             avg_delivery_s: number | null;
             /** Delivered */
             delivered: number;
+            /** Eta Mae S */
+            eta_mae_s?: number | null;
             /** Orders */
             orders: number;
             /** Revenue Paise */
@@ -1256,6 +1262,11 @@ export interface components {
         };
         /** EtaOut */
         EtaOut: {
+            /** Band */
+            band: [
+                number,
+                number
+            ];
             /** Eta S */
             eta_s: number;
             /**
@@ -1325,6 +1336,7 @@ export interface components {
              */
             phase: "to_restaurant" | "waiting" | "to_customer";
             restaurant: components["schemas"]["JobPlace"];
+            stack?: components["schemas"]["StackOut"] | null;
             /**
              * Status
              * @enum {string}
@@ -1525,6 +1537,7 @@ export interface components {
             rider_position: components["schemas"]["RiderFix"] | null;
             /** Seq */
             seq: number;
+            stack?: components["schemas"]["StackOut"] | null;
             /**
              * Status
              * @enum {string}
@@ -1917,6 +1930,11 @@ export interface components {
         /** RiderMe */
         RiderMe: {
             job: components["schemas"]["Job"] | null;
+            /**
+             * Jobs
+             * @default []
+             */
+            jobs: components["schemas"]["Job"][];
             /** Last Fix S */
             last_fix_s: number | null;
             offer?: components["schemas"]["RiderOffer"] | null;
@@ -2034,6 +2052,16 @@ export interface components {
             password: string;
             /** Phone */
             phone?: string | null;
+        };
+        /**
+         * StackOut
+         * @description v3 batching: this order is drop `stop` of `stops` on one rider's run.
+         */
+        StackOut: {
+            /** Stop */
+            stop: number;
+            /** Stops */
+            stops: number;
         };
         /** StatusEventOut */
         StatusEventOut: {

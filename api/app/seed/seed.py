@@ -1,6 +1,8 @@
 """Idempotent seed (R10): one neighbourhood, 12 restaurants, ~100 dishes, 8 sim riders + the demo
-rider, the demo customer (3 addresses, ~10 past orders), sim customers, ~60 past orders over the
-last 30 days (with events, legs and tracks), and two live orders in progress.
+rider, the demo customer (3 addresses, ~10 past orders), sim customers, ~360 past orders over the
+last 30 days (with events and legs; the demo customer's with tracks too), and two live orders in
+progress. v3: the history is what the measured ETA learns from — each kitchen's prep time, each
+rider's speed, and the promise made at `accepted` for every delivered order (`eta_log`).
 
     SEED_DATABASE_URL=postgresql+asyncpg://… uv run python -m app.seed.seed [--offline]
 
@@ -27,14 +29,14 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core import clock
 from app.core.config import get_settings
 from app.core.db import make_engine
-from app.models import ACTIVE_STATUSES, Order
-from app.services import demo, hours, routing
+from app.models import ACTIVE_STATUSES, EtaLog, Order
+from app.services import demo, eta, hours, routing
 
 AREA = json.loads(Path(__file__).with_name("area.json").read_text(encoding="utf-8"))
 NS = uuid.UUID("6b1d5f6e-2b7c-4c55-9c1a-0d6a2f1e7a01")
 ALL_DAY = ["00:00", "24:00"]
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
-HISTORY_ORDERS = 60
+HISTORY_ORDERS = 360  # v3: ~30 per kitchen, so every kitchen has its last 20 to measure
 DEMO_HISTORY = 10
 
 
@@ -238,9 +240,6 @@ async def _route(a: tuple[float, float], b: tuple[float, float], offline: bool) 
 
 async def seed_history(db: AsyncSession, offline: bool) -> int:
     rng = random.Random(20260917)
-    existing = (await db.execute(select(func.count()).select_from(Order))).scalar_one()
-    if existing >= HISTORY_ORDERS:
-        return 0
     customers = (
         await db.execute(
             text(
@@ -328,10 +327,10 @@ async def seed_history(db: AsyncSession, offline: bool) -> int:
                 " address_line, drop_loc, subtotal_paise, delivery_fee_paise, platform_fee_paise,"
                 " total_paise, distance_m, route_method, eta_s, note, reject_reason, created_at,"
                 " placed_at, accepted_at, preparing_at, ready_at, picked_up_at, delivered_at,"
-                f" rejected_at, cancelled_at) values (:id, :number, :user, :rest, :rider, :status,"
-                f" 'cod', :line, {point_sql('d')}, :sub, :fee, 500, :total, :dist, :method, :eta,"
-                " null, :reason, :placed, :placed, :accepted, :preparing, :ready, :picked_up,"
-                " :delivered, :rejected, :cancelled)"
+                " rejected_at, cancelled_at, is_demo) values (:id, :number, :user, :rest, :rider,"
+                f" :status, 'cod', :line, {point_sql('d')}, :sub, :fee, 500, :total, :dist,"
+                " :method, :eta, null, :reason, :placed, :placed, :accepted, :preparing, :ready,"
+                " :picked_up, :delivered, :rejected, :cancelled, true)"
             ),
             {
                 "id": oid,
@@ -423,6 +422,9 @@ async def seed_history(db: AsyncSession, offline: bool) -> int:
                         "end": end,
                     },
                 )
+            if i >= DEMO_HISTORY:  # only the demo customer's past orders show their trail
+                made += 1
+                continue
             points = routing.decode(to_cust.polyline)
             cum = routing.cumulative(points)
             span = (t["delivered"] - t["picked_up"]).total_seconds()
@@ -442,7 +444,37 @@ async def seed_history(db: AsyncSession, offline: bool) -> int:
                     },
                 )
         made += 1
+    await measure(db)
     return made
+
+
+async def measure(db: AsyncSession) -> None:
+    """v3: score every delivered order's promise at `accepted` (as it would have been made then)
+    and measure each kitchen's prep and each rider's speed. Only rows not yet logged are added."""
+    todo = (
+        (
+            await db.execute(
+                select(Order)
+                .where(
+                    Order.status == "delivered",
+                    Order.accepted_at.is_not(None),
+                    ~select(EtaLog.id)
+                    .where(EtaLog.order_id == Order.id, EtaLog.phase == "accepted")
+                    .exists(),
+                )
+                .order_by(Order.accepted_at)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for order in todo:
+        await eta.log(db, order, "accepted", await eta.promise_at_accept(db, order))
+        await eta.log_delivered(db, order)
+    for rid in (await db.execute(text("select id from restaurants"))).scalars().all():
+        await eta.refresh_prep(db, rid)
+    for rid in (await db.execute(text("select id from riders"))).scalars().all():
+        await eta.refresh_speed(db, rid)
 
 
 async def seed_live(db: AsyncSession) -> int:

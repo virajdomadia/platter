@@ -81,9 +81,9 @@ def test_eta_falls_as_the_rider_rides():
         status=OrderStatus.picked_up, distance_m=leg.distance_m, route_method=RouteMethod.osrm
     )
     speed = 22 / 3.6
-    at_start = eta.compute(order, prep_min=15, leg=leg, position=LINE[0], speed=speed, now=now)
-    at_corner = eta.compute(order, prep_min=15, leg=leg, position=LINE[1], speed=speed, now=now)
-    at_end = eta.compute(order, prep_min=15, leg=leg, position=LINE[2], speed=speed, now=now)
+    at_start = eta.compute(order, prep_s=900, leg=leg, position=LINE[0], speed=speed, now=now)
+    at_corner = eta.compute(order, prep_s=900, leg=leg, position=LINE[1], speed=speed, now=now)
+    at_end = eta.compute(order, prep_s=900, leg=leg, position=LINE[2], speed=speed, now=now)
     assert at_start.phase == "to_customer" and at_start.method == "osrm"
     assert at_start.eta_s > at_corner.eta_s > at_end.eta_s == 90  # just the handover left
 
@@ -93,6 +93,6 @@ def test_eta_falls_as_the_rider_rides():
         route_method=RouteMethod.line,
         accepted_at=now - dt.timedelta(minutes=5),
     )
-    e = eta.compute(cooking, prep_min=15, leg=None, position=None, speed=speed, now=now)
+    e = eta.compute(cooking, prep_s=900, leg=None, position=None, speed=speed, now=now)
     assert e.phase == "cooking" and e.method == "line"
     assert e.eta_s == round(10 * 60 + 2000 / speed + 90)

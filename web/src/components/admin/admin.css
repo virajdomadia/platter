@@ -65,7 +65,7 @@
 }
 .ad-table {
   width: 100%;
-  min-width: 480px; /* scroll sideways rather than clip the age or the Reassign button */
+  min-width: 560px; /* scroll sideways rather than clip the age or the Reassign button */
   border-collapse: collapse;
   table-layout: fixed;
   font-size: 13px;
@@ -239,4 +239,14 @@
     right: 12px;
     max-width: calc(100% - 24px);
   }
+}
+/* v3: ETA drift from the promise at accept, and the stop of a stacked run */
+.ad-drift {
+  display: block;
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--ink2);
+}
+.ad-drift.late {
+  color: var(--coral-deep);
 }

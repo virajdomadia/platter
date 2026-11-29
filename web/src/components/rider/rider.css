@@ -292,3 +292,27 @@
 .rd .push-optin {
   margin-top: 0;
 }
+
+/* v3 batching: the drops of a two-order run, in order */
+.rd-job .rd-stops {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+.rd-job .rd-stops li {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.6);
+  font-size: 13px;
+  font-weight: 700;
+}
+.rd-job .rd-stops b {
+  flex: none;
+  min-width: 22px;
+  font-size: 13px;
+}

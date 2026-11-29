@@ -24,6 +24,7 @@ export function RiderApp() {
   const [busy, setBusy] = useState<Step | null>(null);
   const [share, setShare] = useShareToggle();
   const job = me?.job ?? null;
+  const next = me?.jobs?.find((j) => j.order_id !== job?.order_id) ?? null; // v3: a second drop
   const anchor = useMemo<LatLng | null>(
     () => (job ? [job.restaurant.lat, job.restaurant.lng] : null),
     [job],
@@ -123,8 +124,8 @@ export function RiderApp() {
       {me && (
         <>
           {!job && me.offer && <OfferCard key={me.offer.id} offer={me.offer} onAnswered={setMe} reload={load} />}
-          <MapTile job={job ?? me.offer?.job ?? null} uplink={uplink} />
-          {job ? <JobTile job={job} /> : <IdleTiles me={me} offered={!!me.offer} onChange={setMe} />}
+          <MapTile job={job ?? me.offer?.job ?? null} next={next} uplink={uplink} />
+          {job ? <JobTile job={job} next={next} /> : <IdleTiles me={me} offered={!!me.offer} onChange={setMe} />}
           <OnlineTile me={me} onChange={setMe} />
           {me.rider.status !== "offline" && (
             <PushOptIn className="rd-wide lemon">Get job offers as notifications while this app is in the background.</PushOptIn>
@@ -152,7 +153,7 @@ function Skeletons() {
 
 // ── map ──────────────────────────────────────────────────────────────────────────────────────
 
-function MapTile({ job, uplink }: { job: Job | null; uplink: Uplink }) {
+function MapTile({ job, next, uplink }: { job: Job | null; next: Job | null; uplink: Uplink }) {
   const self = uplink.status === "on" || uplink.status === "error" ? uplink.last : null;
   const now = useNow(1000);
 
@@ -162,21 +163,25 @@ function MapTile({ job, uplink }: { job: Job | null; uplink: Uplink }) {
       out.push({ id: "rest", kind: "restaurant", lat: job.restaurant.lat, lng: job.restaurant.lng, title: job.restaurant.name });
       out.push({ id: "drop", kind: "drop", lat: job.drop.lat, lng: job.drop.lng, title: `Drop · ${job.drop.line}` });
     }
+    if (next) out.push({ id: "drop2", kind: "drop", lat: next.drop.lat, lng: next.drop.lng, title: `Then · ${next.drop.line}` });
     if (self) out.push({ id: "me", kind: "rider", lat: self.lat, lng: self.lng, heading: self.heading, color: "#FF7A59", title: "You" });
     return out;
-  }, [job, self]);
+  }, [job, next, self]);
 
+  // a stack rides one route: stop 2's leg passes stop 1, so it is the one drawn
+  const shown = next?.leg && next.leg.kind === job?.leg?.kind ? next : job;
   const routes = useMemo<MapRoute[]>(
-    () => (job?.leg ? [{ id: `${job.order_id}-${job.leg.kind}`, polyline: job.leg.polyline, color: "#7B5CFF" }] : []),
-    [job],
+    () => (shown?.leg ? [{ id: `${shown.order_id}-${shown.leg.kind}`, polyline: shown.leg.polyline, color: "#7B5CFF" }] : []),
+    [shown],
   );
 
   const fit = useMemo<LatLng[]>(() => {
     const pts: LatLng[] = [];
     if (job) pts.push([job.restaurant.lat, job.restaurant.lng], [job.drop.lat, job.drop.lng]);
+    if (next) pts.push([next.drop.lat, next.drop.lng]);
     if (self) pts.push([self.lat, self.lng]);
     return pts;
-  }, [job, self]);
+  }, [job, next, self]);
   // refit when the job (or its phase) changes, and once when the first GPS fix arrives
   const fitKey = `${job?.order_id ?? "idle"}:${job?.phase ?? ""}:${self ? "me" : ""}`;
 
@@ -207,7 +212,7 @@ function useNow(every: number): number {
 
 // ── job / idle ───────────────────────────────────────────────────────────────────────────────
 
-function JobTile({ job }: { job: Job }) {
+function JobTile({ job, next }: { job: Job; next: Job | null }) {
   const items = `${job.items_count} item${job.items_count === 1 ? "" : "s"}`;
   const dropKm = km(haversine([job.restaurant.lat, job.restaurant.lng], [job.drop.lat, job.drop.lng]));
   const ride = job.leg ? ` · ${etaLabel(job.leg.duration_s, job.leg.method)} ride` : "";
@@ -226,22 +231,45 @@ function JobTile({ job }: { job: Job }) {
         </p>
         {job.note && <p className="rd-note">Note: {job.note}</p>}
         <ItemList job={job} />
+        {next && <NextDrop next={next} />}
       </section>
     );
   }
 
   const heading =
-    job.phase === "waiting" ? "At the counter, waiting for the kitchen" : `Pickup · ${job.number} · then ${dropKm} to the drop`;
+    job.phase === "waiting"
+      ? "At the counter, waiting for the kitchen"
+      : next
+        ? `Pickup · ${job.number} + ${next.number} · two bags`
+        : `Pickup · ${job.number} · then ${dropKm} to the drop`;
   return (
     <section className="tile sky rd-wide rd-job spring" key={`${job.order_id}-pickup`} aria-live="polite">
       <small>{heading}</small>
       <b>{job.restaurant.name}</b>
       <p>
         {job.restaurant.line} · {items} · {ready ? "ready, go!" : "kitchen is cooking"}
-        {job.phase === "to_restaurant" ? ride : ""} · you earn {inr(job.pay_preview_paise)}
+        {job.phase === "to_restaurant" ? ride : ""} · you earn {inr(job.pay_preview_paise + (next?.pay_preview_paise ?? 0))}
       </p>
       <ItemList job={job} />
+      {next && <NextDrop next={next} first={job} />}
     </section>
+  );
+}
+
+// v3 batching: two orders from one kitchen, one pickup, the nearer door first.
+function NextDrop({ next, first }: { next: Job; first?: Job }) {
+  return (
+    <ol className="rd-stops" aria-label="Drops in order">
+      {first && (
+        <li>
+          <b className="num">1</b> {first.drop.line} · {first.customer_first_name} · {first.number}
+        </li>
+      )}
+      <li>
+        <b className="num">{first ? 2 : "Then"}</b> {next.drop.line} · {next.customer_first_name} · {next.number}
+        {next.payment === "cod" ? ` · COD ${inr(next.total_paise)}` : ""}
+      </li>
+    </ol>
   );
 }
 

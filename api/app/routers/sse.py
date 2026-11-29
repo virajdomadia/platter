@@ -6,6 +6,7 @@ from fastapi import Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import notify
 from app.core.db import session_factory
 from app.services import auth, limits
 from app.services import stream as stream_service
@@ -40,5 +41,6 @@ async def respond(
         is_disconnected=is_disconnected,
         lifetime_s=request.app.state.settings.stream_lifetime_s,
         on_tick=on_tick,
+        listener=notify.for_app(request.app),
     )
     return StreamingResponse(body, media_type="text/event-stream", headers=HEADERS)

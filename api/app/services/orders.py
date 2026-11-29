@@ -34,7 +34,7 @@ from app.models import (
     User,
 )
 from app.models.geo import latlng, make_point
-from app.services import dispatch, events, hours, ledger, razorpay, refunds, routing
+from app.services import dispatch, eta, events, hours, ledger, razorpay, refunds, routing
 from app.services.events import SYSTEM, Actor
 
 S = OrderStatus
@@ -43,7 +43,7 @@ log = logging.getLogger(__name__)
 RADIUS_M = 5000
 SHOWN_RADIUS_M = 8000
 PLATFORM_FEE_PAISE = 500
-HANDOVER_S = 90
+HANDOVER_S = eta.HANDOVER_S
 PAYMENT_WINDOW = dt.timedelta(minutes=15)
 MAX_QTY = 20
 
@@ -164,7 +164,7 @@ async def price(
         total_paise=subtotal + fee + PLATFORM_FEE_PAISE,
         distance_m=leg.distance_m,
         straight_m=straight,
-        eta_s=restaurant.prep_min * 60 + leg.duration_s + HANDOVER_S,
+        eta_s=eta.prep_of(restaurant)[0] + leg.duration_s + HANDOVER_S,
         method=leg.method,
         items_json=[
             {
@@ -321,6 +321,12 @@ async def transition(
     rule = TRANSITIONS.get((order.status, to))
     if rule is None or actor.role not in rule.roles or not rule.guard(order, actor):
         raise illegal(order, to)
+    if to == S.picked_up and not await dispatch.stack_ready(db, order):
+        raise ApiError(
+            409,
+            "stack_not_ready",
+            "The other order in this pickup isn't ready yet: both leave together",
+        )
     now = min(at, clock.now()) if at else clock.now()
     order.status = to
     setattr(order, f"{to}_at", now)
@@ -352,43 +358,51 @@ async def _side_effects(
     offer_to: Rider | None = None,
 ) -> None:
     if to == S.accepted:
+        await eta.log(db, order, "accepted", await eta.promise_at_accept(db, order))
         if chosen is not None:  # demo staging hands the order straight to its rider
             await dispatch.assign_rider(db, order, chosen, started_at=order.accepted_at)
-        else:
+        elif offer_to is not None or await dispatch.try_stack(db, order) is None:
             await dispatch.offer(db, order, at=order.accepted_at, rider=offer_to)
-    elif to == S.ready and order.rider_id is not None:
-        # A sim rider already waiting at the counter picks up at once.
+    elif to == S.ready:
+        await eta.refresh_prep(db, order.restaurant_id)
+        if order.rider_id is None:
+            return
+        # A sim rider already waiting at the counter picks up at once (with a stack: once both are).
         rider = await db.get(Rider, order.rider_id)
         leg = await _open_leg_of(db, order)
-        if rider and rider.is_sim and leg and leg.kind == LegKind.to_restaurant and leg.arrived_at:
+        if (
+            rider
+            and rider.is_sim
+            and leg
+            and leg.kind == LegKind.to_restaurant
+            and leg.arrived_at
+            and await dispatch.stack_ready(db, order)
+        ):
             await transition(
                 db, order.id, S.picked_up, Actor("system", rider_id=rider.id), at=order.ready_at
             )
     elif to == S.picked_up:
         rider = await db.get(Rider, order.rider_id)
         assert rider is not None  # noqa: S101 - guarded
-        leg = await _open_leg_of(db, order)
-        if leg is not None:
-            leg.ended_at = clock.now()
-        restaurant = latlng((await db.get(Restaurant, order.restaurant_id)).loc)  # type: ignore[union-attr]
-        start = (
-            restaurant if rider.is_sim else (await dispatch.position_of(db, rider.id) or restaurant)
-        )
-        await dispatch.open_leg(
-            db,
-            order,
-            rider,
-            LegKind.to_customer,
-            start,
-            latlng(order.drop_loc),
-            order.picked_up_at,
-        )
+        other = await dispatch.partner(db, order)
+        if other is not None and other.status == S.ready:
+            # One pickup marks both; the partner's own pickup then routes the two drops.
+            actor = Actor("system", rider_id=rider.id)
+            await transition(db, other.id, S.picked_up, actor, at=order.picked_up_at)
+            return
+        stops = sorted([o for o in (order, other) if o], key=lambda o: o.stack_seq or 0)
+        await dispatch.open_drop_legs(db, rider, stops, order.picked_up_at)
+        for o in stops:
+            leg = await _open_leg_of(db, o)
+            promise = await eta.for_order(db, o, leg, None, None, o.picked_up_at or clock.now())
+            await eta.log(db, o, "picked_up", promise)
     elif to == S.delivered:
         rider = await db.get(Rider, order.rider_id)
         assert rider is not None  # noqa: S101 - guarded
         await ledger.on_delivered(db, order)  # the money moves in the delivery's transaction
-        await dispatch.release_rider(db, rider)
-        await dispatch.on_rider_available(db, rider)
+        await eta.log_delivered(db, order)
+        await eta.refresh_speed(db, rider.id)
+        await dispatch.finish(db, rider, order)
     elif to in (S.rejected, S.cancelled):
         await refunds.request(db, order, str(to))  # paid online: refunded once, after commit
 

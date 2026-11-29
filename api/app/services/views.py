@@ -43,12 +43,17 @@ def first_name(name: str) -> str:
 rider_pay_preview = ledger.rider_pay  # what the job card promises is what the ledger pays
 
 
-def route_out(leg: RiderLeg) -> s.RouteOut:
+def stack_of(order: Order) -> s.StackOut | None:
+    return s.StackOut(stop=order.stack_seq, stops=2) if order.stack_seq else None
+
+
+def route_out(leg: RiderLeg, customer: bool = False) -> s.RouteOut:
+    """`customer`: only this order's own part of a stacked leg (never the other door)."""
     return s.RouteOut(
         order_id=str(leg.order_id),
         leg_id=str(leg.id),
         kind=leg.kind.value,  # type: ignore[arg-type]
-        polyline=leg.polyline,
+        polyline=routing.own_part(leg.polyline, leg.stops) if customer else leg.polyline,
         distance_m=leg.distance_m,
         duration_s=leg.duration_s,
         method=leg.method.value,  # type: ignore[arg-type]
@@ -106,19 +111,9 @@ async def eta_for(
     leg: RiderLeg | None,
     fix: s.RiderFix | None,
 ) -> s.EtaOut | None:
-    rider = await db.get(Rider, order.rider_id) if order.rider_id else None
-    speed = eta.speed_mps(
-        bool(rider and rider.is_sim),
-        float(rider.speed_kmh) if rider else eta.DEFAULT_KMH,
-        fix.speed_mps if fix else None,
-    )
-    found = eta.compute(
-        order,
-        prep_min=restaurant.prep_min,
-        leg=leg,
-        position=(fix.lat, fix.lng) if fix else None,
-        speed=speed,
-        now=clock.now(),
+    position = (fix.lat, fix.lng) if fix else None
+    found = await eta.for_order(
+        db, order, leg, position, fix.speed_mps if fix else None, clock.now()
     )
     if found is None:
         return None
@@ -160,7 +155,7 @@ def restaurant_card(
         lat=lat,
         lng=lng,
         distance_m=distance_m,
-        eta_s=r.prep_min * 60 + ride_s + orders.HANDOVER_S,
+        eta_s=eta.prep_of(r)[0] + ride_s + orders.HANDOVER_S,
         # The list estimates the fee from straight × 1.3; checkout prices the road (OSRM).
         delivery_fee_paise=orders.delivery_fee_paise(road),
         orderable=open_now and not too_far,
@@ -267,7 +262,9 @@ async def order_out(db: AsyncSession, order: Order) -> s.OrderOut:
         else None,
         rider_position=fix,
         legs=[
-            route_out(lg) for lg in legs if lg.ended_at is None or lg.kind == LegKind.to_customer
+            route_out(lg, customer=True)
+            for lg in legs
+            if lg.ended_at is None or lg.kind == LegKind.to_customer
         ],
         trail=[[float(a), float(b)] for a, b in reversed(trail_rows)],
         eta=await eta_for(db, order, restaurant, leg, fix),
@@ -286,6 +283,9 @@ async def order_out(db: AsyncSession, order: Order) -> s.OrderOut:
         offer_attempts=await offer_attempts(db, order.id),
         rating=await rating_of(db, order.id),
         refund=await refund_of(db, order.id),
+        stack=stack_of(order)
+        if order.status in (S.accepted, S.preparing, S.ready, S.picked_up)
+        else None,
     )
 
 
@@ -405,6 +405,7 @@ async def job(db: AsyncSession, order: Order) -> s.Job:
         note=order.note,
         leg=route_out(leg) if leg else None,
         pay_preview_paise=rider_pay_preview(order.distance_m),
+        stack=stack_of(order),
     )
 
 

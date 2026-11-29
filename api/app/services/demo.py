@@ -11,6 +11,7 @@
 """
 
 import datetime as dt
+import itertools
 import random
 
 from sqlalchemy import func, select, text, update
@@ -30,7 +31,8 @@ from app.models import (
     RiderStatus,
     User,
 )
-from app.services import events, menu, orders, sim
+from app.models.geo import latlng
+from app.services import eta, events, menu, orders, routing, sim
 from app.services.events import SYSTEM, Actor
 
 S = OrderStatus
@@ -455,6 +457,67 @@ async def ensure_admin_scene(db: AsyncSession) -> None:
     active = await _active(db)
     for phase in ("on_the_way", "cooking")[: max(0, 2 - len(active))]:
         await spawn(db, phase=phase)
+    if not any(o.stack_seq for o in active):
+        await stage_stack(db)
+
+
+def _off_line(kitchen: tuple[float, float], first: tuple[float, float], p: tuple[float, float]):  # type: ignore[no-untyped-def]
+    line = [kitchen, first]
+    cum = routing.cumulative(line)
+    nearest, _ = routing.point_at(line, cum, routing.project(line, cum, p))
+    return routing.haversine(nearest, p)
+
+
+async def stage_stack(db: AsyncSession) -> list[Order]:
+    """v3 batching on the admin map: two sim customers whose doors lie along one route order from
+    the same kitchen a minute apart; the real `try_stack` puts the second on the first's rider."""
+    from app.services import dispatch
+
+    customers = await sim_customers(db)
+    random.shuffle(customers)
+    homes = [(c, h) for c in customers if (h := await home_of(db, c))]
+    for restaurant in await open_restaurants_near(db, 12.9352, 77.6195):
+        if (
+            restaurant.slug == DEMO_RESTAURANT_SLUG
+            or await nearest_free_sim(db, restaurant) is None
+        ):
+            continue
+        kitchen = latlng(restaurant.loc)
+        near = [(c, h) for c, h in homes if routing.haversine(kitchen, (h[1], h[2])) <= 4000]
+        for pair in itertools.combinations(near, 2):
+            # the farther door goes first: the second must lie along the line to it
+            (a, ha), (b, hb) = sorted(pair, key=lambda x: -routing.haversine(kitchen, x[1][1:]))
+            if _off_line(kitchen, ha[1:], hb[1:]) > dispatch.STACK_OFF_ROUTE_M - 200:
+                continue
+            prep = eta.prep_of(restaurant)[0]
+            first = await stage(
+                db,
+                customer=a,
+                restaurant=restaurant,
+                drop=ha,
+                phase="cooking",
+                progress=0.3,
+                ready_in_s=prep - 90,
+            )
+            if first is None or first.rider_id is None:
+                return []
+            second = await stage(db, customer=b, restaurant=restaurant, drop=hb, phase="placed")
+            if second is None:
+                return [first]
+            await orders.transition(db, second.id, S.accepted, SYSTEM)
+            await orders.transition(db, second.id, S.preparing, SYSTEM)
+            accepted = clock.now() - dt.timedelta(seconds=45)
+            await _shift(
+                db,
+                second,
+                {
+                    "placed": accepted - dt.timedelta(seconds=40),
+                    "accepted": accepted,
+                    "preparing": accepted,
+                },
+            )
+            return [first, second]
+    return []
 
 
 async def spawn(

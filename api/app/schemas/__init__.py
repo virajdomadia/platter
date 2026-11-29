@@ -236,11 +236,19 @@ class RouteOut(BaseModel):
     started_at: dt.datetime
 
 
+class StackOut(BaseModel):
+    """v3 batching: this order is drop `stop` of `stops` on one rider's run."""
+
+    stop: int
+    stops: int
+
+
 class EtaOut(BaseModel):
     order_id: str
     eta_s: int
     method: Literal["osrm", "line"]
     phase: Literal["cooking", "to_restaurant", "to_customer"]
+    band: tuple[int, int]  # v3: [low_s, high_s], low <= eta_s <= high
 
 
 class StatusEventOut(BaseModel):
@@ -295,6 +303,7 @@ class OrderOut(BaseModel):
     offer_attempts: int = 0  # riders asked so far ("Finding a rider", v2)
     rating: RatingOut | None = None  # the customer's own rating, once delivered (v2)
     refund: RefundOut | None = None  # money going back for a paid order that won't arrive (v2)
+    stack: StackOut | None = None  # v3: riding with another order from the same kitchen
 
 
 class RatingIn(BaseModel):
@@ -506,6 +515,7 @@ class Job(BaseModel):
     note: str | None
     leg: RouteOut | None
     pay_preview_paise: int
+    stack: StackOut | None = None  # v3: drop 1 or 2 of a stacked run
 
 
 class RiderSelf(BaseModel):
@@ -534,6 +544,7 @@ class RiderMe(BaseModel):
     last_fix_s: int | None
     seq: int
     offer: RiderOffer | None = None
+    jobs: list[Job] = []  # v3: every order on board, in drop order (`job` is the first)
 
 
 class PushKeys(BaseModel):
@@ -590,6 +601,10 @@ class AdminOrder(BaseModel):
     legs: list[RouteOut]
     total_paise: int
     offer_attempts: int = 0
+    stack: StackOut | None = None  # v3
+    eta: EtaOut | None = None  # v3: the band now
+    # v3: how far the promise made at `accepted` has drifted (+ = later than promised).
+    eta_error_s: int | None = None
 
 
 class AdminToday(BaseModel):
@@ -597,6 +612,7 @@ class AdminToday(BaseModel):
     delivered: int
     revenue_paise: int
     avg_delivery_s: int | None
+    eta_mae_s: int | None = None  # v3: mean |actual − promised at accepted|, last 50 drops
 
 
 class AdminMap(BaseModel):

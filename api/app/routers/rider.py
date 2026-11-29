@@ -41,20 +41,29 @@ ARRIVED_M = 60
 CLOCK_SKEW = dt.timedelta(seconds=30)
 
 
-async def current_job(db: AsyncSession, rider: Rider) -> Order | None:
-    return (
-        await db.execute(
-            select(Order)
-            .where(Order.rider_id == rider.id, Order.status.in_(ACTIVE_STATUSES))
-            .order_by(Order.accepted_at)
-            .limit(1)
-            .execution_options(populate_existing=True)
+async def current_jobs(db: AsyncSession, rider: Rider) -> list[Order]:
+    """Every order on board, in drop order (v3: two when stacked)."""
+    return list(
+        (
+            await db.execute(
+                select(Order)
+                .where(Order.rider_id == rider.id, Order.status.in_(ACTIVE_STATUSES))
+                .order_by(Order.stack_seq, Order.accepted_at)
+                .execution_options(populate_existing=True)
+            )
         )
-    ).scalar_one_or_none()
+        .scalars()
+        .all()
+    )
+
+
+async def current_job(db: AsyncSession, rider: Rider) -> Order | None:
+    jobs = await current_jobs(db, rider)
+    return jobs[0] if jobs else None
 
 
 async def rider_me(db: AsyncSession, rider: Rider) -> s.RiderMe:
-    job = await current_job(db, rider)
+    jobs = [await views.job(db, o) for o in await current_jobs(db, rider)]
     start = clock.now().astimezone(IST).replace(hour=0, minute=0, second=0, microsecond=0)
     done = (
         (
@@ -73,7 +82,8 @@ async def rider_me(db: AsyncSession, rider: Rider) -> s.RiderMe:
         rider=s.RiderSelf(
             id=str(rider.id), name=rider.name, vehicle=rider.vehicle, status=rider.status.value
         ),
-        job=await views.job(db, job) if job else None,
+        job=jobs[0] if jobs else None,
+        jobs=jobs,
         today=s.RiderToday(
             deliveries=len(done), pay_paise=sum(views.rider_pay_preview(d) for d in done)
         ),
@@ -87,13 +97,13 @@ async def rider_me(db: AsyncSession, rider: Rider) -> s.RiderMe:
 async def me(
     who: auth.RiderUser = Depends(auth.require_rider), db: AsyncSession = Depends(get_session)
 ) -> s.RiderMe:
-    job = await current_job(db, who.rider)
+    jobs = await current_jobs(db, who.rider)
     offered = (
         await db.execute(
             select(Offer.order_id).where(Offer.rider_id == who.rider.id, Offer.state == "sent")
         )
     ).scalars()
-    ids = [job.id] if job else []
+    ids = [j.id for j in jobs]
     ids += [i for i in offered if i not in ids]
     if ids:
         await sim.advance(db, order_ids=ids)
@@ -208,31 +218,34 @@ async def position(
         moved = routing.haversine(latlng(prev.loc), (body.lat, body.lng))
         if now - prev.recorded_at < JUMP_WINDOW and moved > JUMP_M:
             return Response(status_code=204, headers={"X-Ignored": "jump"})
-    job = await current_job(db, rider)
+    jobs = [j for j in await current_jobs(db, rider) if j.status != S.placed]
     heading = round(body.heading) % 360 if body.heading is not None else None
-    await sim.upsert_position(
-        db,
-        rider.id,
-        (body.lat, body.lng),
-        heading,
-        body.speed_mps,
-        order_id=job.id if job and job.status != S.placed else None,
-        client_at=at,
-    )
-    if job is not None:
-        # A real rider who reaches the kitchen is "at the door" on the board.
-        leg = (
-            await db.execute(
-                select(RiderLeg).where(
-                    RiderLeg.order_id == job.id,
-                    RiderLeg.ended_at.is_(None),
-                    RiderLeg.kind == LegKind.to_restaurant,
-                    RiderLeg.arrived_at.is_(None),
-                )
+    for i, job in enumerate(jobs or [None]):  # every order on board keeps its own trail
+        await sim.upsert_position(
+            db,
+            rider.id,
+            (body.lat, body.lng),
+            heading,
+            body.speed_mps,
+            order_id=job.id if job else None,
+            client_at=at,
+            track_only=i > 0,
+        )
+    # A real rider who reaches the kitchen is "at the door" on the board.
+    legs = (
+        await db.execute(
+            select(RiderLeg).where(
+                RiderLeg.order_id.in_([j.id for j in jobs]),
+                RiderLeg.ended_at.is_(None),
+                RiderLeg.kind == LegKind.to_restaurant,
+                RiderLeg.arrived_at.is_(None),
             )
-        ).scalar_one_or_none()
+        )
+    ).scalars()
+    for leg in list(legs):
+        job = next(j for j in jobs if j.id == leg.order_id)
         restaurant = await db.get(Restaurant, job.restaurant_id)
-        if leg is not None and restaurant is not None:
+        if restaurant is not None:
             if routing.haversine(latlng(restaurant.loc), (body.lat, body.lng)) <= ARRIVED_M:
                 leg.arrived_at = now
     await db.commit()

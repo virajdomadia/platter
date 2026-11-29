@@ -137,7 +137,8 @@ async def test_delivery_frees_the_rider_for_the_oldest_waiting_order(world):
     kiran = await db.get(Rider, first.rider_id)
     assert kiran.name == "Kiran M"
     clock.advance(5)
-    second, _ = await accepted_order(db, slug="dosa-camp")
+    # another kitchen: from dosa-camp the second would ride with Kiran as a stack (v3)
+    second, _ = await accepted_order(db, slug="thali-ghar")
     assert second.rider_id is None  # nobody free: "Finding a rider"
 
     await orders.transition(db, first.id, S.preparing, kitchen)
