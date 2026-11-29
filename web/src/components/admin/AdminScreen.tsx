@@ -248,7 +248,7 @@ function Board({
           <b>{inr(today.revenue_paise)}</b> revenue · avg delivery <b>{today.avg_delivery_s != null ? age(today.avg_delivery_s) : "—"}</b>
         </p>
         <p className="num" title="Mean absolute error of the ETA promised at accept, over the last 50 deliveries">
-          ETA error <b>{today.eta_mae_s != null ? `±${(today.eta_mae_s / 60).toFixed(1)} min` : "—"}</b> at accept
+          ETA error <b>{today.eta_mae_s != null ? `±${(today.eta_mae_s / 60).toFixed(1)} min` : "—"}</b> at accept, last 50 deliveries
         </p>
       </section>
 
@@ -383,8 +383,7 @@ function Row({
         {o.eta ? bandLabel(o.eta.band) : "—"}
         {o.eta_error_s != null && Math.abs(o.eta_error_s) >= 60 && (
           <small className={`ad-drift ${o.eta_error_s > 0 ? "late" : ""}`}>
-            {o.eta_error_s > 0 ? "+" : "−"}
-            {Math.round(Math.abs(o.eta_error_s) / 60)} min
+            {Math.round(Math.abs(o.eta_error_s) / 60)} min {o.eta_error_s > 0 ? "late" : "early"}
           </small>
         )}
       </td>
