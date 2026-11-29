@@ -165,6 +165,27 @@
      "drop": {
       "$ref": "#/components/schemas/Point"
      },
+     "eta": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/EtaOut"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "eta_error_s": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Eta Error S"
+     },
      "id": {
       "title": "Id",
       "type": "string"
@@ -213,6 +234,16 @@
        }
       ],
       "title": "Rider Name"
+     },
+     "stack": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/StackOut"
+       },
+       {
+        "type": "null"
+       }
+      ]
      },
      "status": {
       "enum": [
@@ -399,6 +430,17 @@
      "delivered": {
       "title": "Delivered",
       "type": "integer"
+     },
+     "eta_mae_s": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Eta Mae S"
      },
      "orders": {
       "title": "Orders",
@@ -844,6 +886,20 @@
    },
    "EtaOut": {
     "properties": {
+     "band": {
+      "maxItems": 2,
+      "minItems": 2,
+      "prefixItems": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "integer"
+       }
+      ],
+      "title": "Band",
+      "type": "array"
+     },
      "eta_s": {
       "title": "Eta S",
       "type": "integer"
@@ -874,7 +930,8 @@
      "order_id",
      "eta_s",
      "method",
-     "phase"
+     "phase",
+     "band"
     ],
     "title": "EtaOut",
     "type": "object"
@@ -1025,6 +1082,16 @@
      },
      "restaurant": {
       "$ref": "#/components/schemas/JobPlace"
+     },
+     "stack": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/StackOut"
+       },
+       {
+        "type": "null"
+       }
+      ]
      },
      "status": {
       "enum": [
@@ -1631,6 +1698,16 @@
      "seq": {
       "title": "Seq",
       "type": "integer"
+     },
+     "stack": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/StackOut"
+       },
+       {
+        "type": "null"
+       }
+      ]
      },
      "status": {
       "enum": [
@@ -2908,6 +2985,14 @@
        }
       ]
      },
+     "jobs": {
+      "default": [],
+      "items": {
+       "$ref": "#/components/schemas/Job"
+      },
+      "title": "Jobs",
+      "type": "array"
+     },
      "last_fix_s": {
       "anyOf": [
        {
@@ -3202,6 +3287,25 @@
      "name"
     ],
     "title": "SignUp",
+    "type": "object"
+   },
+   "StackOut": {
+    "description": "v3 batching: this order is drop `stop` of `stops` on one rider's run.",
+    "properties": {
+     "stop": {
+      "title": "Stop",
+      "type": "integer"
+     },
+     "stops": {
+      "title": "Stops",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "stop",
+     "stops"
+    ],
+    "title": "StackOut",
     "type": "object"
    },
    "StatusEventOut": {

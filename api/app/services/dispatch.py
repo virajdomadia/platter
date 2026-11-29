@@ -10,6 +10,11 @@ can't reach it (every admin login is the demo). Sims accept on their own 3–8 s
 Every offer state change is one conditional `update … where state = 'sent'` taken after the order
 row lock, so an accept racing the expiry has one winner and only the winner runs side effects.
 No rider free → the order waits with `rider_id null` ("Finding a rider"); the tick offers it again.
+v3 batching (`try_stack`, before any offer): a rider already heading to the same kitchen for one
+order that isn't picked up yet takes a second whose drop is within 1.5 km of the line kitchen →
+first drop (`ST_DWithin`), accepted within 5 minutes of the first, so nobody's food waits a whole
+second prep. At most two; the nearer drop is stop 1 (`orders.stack_seq`). One pickup marks both,
+one OSRM request routes kitchen → stop 1 → stop 2, and each order is delivered on its own.
 A real (non-sim) rider is only offered work while online and sharing their location (a fix in the
 last 2 minutes). The only real rider is the public demo phone, so it only ever carries demo orders
 (`is_demo`): a real customer's address never reaches a stranger's screen.
@@ -26,6 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core import clock
 from app.core.errors import ApiError
 from app.models import (
+    ACTIVE_STATUSES,
     LegKind,
     Offer,
     Order,
@@ -47,6 +53,8 @@ OFFER_S = 30
 MAX_OFFERS = 5
 OFFER_WINDOW = dt.timedelta(minutes=5)  # five offers per window, then a fresh round
 SIM_ACCEPT_MIN_S, SIM_ACCEPT_MAX_S = 3, 8
+STACK_OFF_ROUTE_M = 1500
+STACK_WINDOW = dt.timedelta(minutes=5)
 OFFER_KINDS = ("offer_sent", "offer_accepted", "offer_declined", "offer_expired")
 
 
@@ -114,7 +122,18 @@ async def open_leg(
 ) -> RiderLeg:
     """One OSRM route per leg (straight line × 1.3 if OSRM fails), cached on the row. A sim
     rider's duration is its own speed over the route distance (04 §4)."""
-    found = await routing.route(start, end)
+    return await _add_leg(db, order, rider, kind, await routing.route(start, end), started_at)
+
+
+async def _add_leg(
+    db: AsyncSession,
+    order: Order,
+    rider: Rider,
+    kind: LegKind,
+    found: routing.Route,
+    started_at: dt.datetime | None,
+    stops: list[dict] | None = None,
+) -> RiderLeg:
     duration = found.duration_s
     if rider.is_sim:
         duration = max(1, round(found.distance_m / (float(rider.speed_kmh) / 3.6)))
@@ -127,6 +146,7 @@ async def open_leg(
         duration_s=duration,
         method=found.method,
         started_at=started_at or clock.now(),
+        stops=stops or [],
     )
     db.add(leg)
     await db.flush()
@@ -143,6 +163,7 @@ def route_payload(leg: RiderLeg) -> dict:
         "duration_s": leg.duration_s,
         "method": str(leg.method),
         "started_at": leg.started_at.isoformat(),
+        "stops": leg.stops or [],
     }
 
 
@@ -426,6 +447,150 @@ async def set_status(db: AsyncSession, rider_id: uuid.UUID, status: RiderStatus)
     return rider
 
 
+# --- batching (v3) ----------------------------------------------------------------------------
+
+
+async def try_stack(db: AsyncSession, order: Order) -> Rider | None:
+    """Inside the caller's transaction with `order` locked: give it to a rider already carrying
+    exactly one order from the same kitchen (same side of the demo partition), not yet picked up,
+    accepted in the last 5 minutes, whose drop line passes within 1.5 km of this drop."""
+    if order.rider_id is not None or order.status not in WAITING:
+        return None
+    row = (
+        await db.execute(
+            text(
+                """
+                select o.id, o.rider_id from orders o
+                join riders r on r.id = o.rider_id
+                join restaurants k on k.id = o.restaurant_id
+                where o.restaurant_id = :rest and o.id <> :me and o.is_demo = :demo
+                  and o.status in ('accepted', 'preparing', 'ready') and o.stack_seq is null
+                  and o.accepted_at > :recent and r.status = 'busy'
+                  and not exists (select 1 from orders x where x.rider_id = o.rider_id
+                                  and x.id <> o.id and x.status in
+                                  ('placed', 'accepted', 'preparing', 'ready', 'picked_up'))
+                  and ST_DWithin((select drop_loc from orders where id = :me),
+                                 ST_MakeLine(k.loc::geometry, o.drop_loc::geometry)::geography,
+                                 :off)
+                order by o.accepted_at limit 1
+                for update of o, r skip locked
+                """
+            ),
+            {
+                "rest": order.restaurant_id,
+                "me": order.id,
+                "demo": order.is_demo,
+                "recent": clock.now() - STACK_WINDOW,
+                "off": STACK_OFF_ROUTE_M,
+            },
+        )
+    ).first()
+    if row is None:
+        return None
+    first = await db.get(Order, row[0])
+    rider = await db.get(Rider, row[1])
+    assert first is not None and rider is not None  # noqa: S101 - just read
+    home = await restaurant_point(db, order.restaurant_id)
+    mine_first = routing.haversine(home, latlng(order.drop_loc)) < routing.haversine(
+        home, latlng(first.drop_loc)
+    )
+    order.stack_seq, first.stack_seq = (1, 2) if mine_first else (2, 1)
+    leg = await _attach(db, order, rider, "rider_assigned")
+    there = (
+        await db.execute(
+            select(RiderLeg.arrived_at).where(
+                RiderLeg.order_id == first.id, RiderLeg.ended_at.is_(None)
+            )
+        )
+    ).scalar_one_or_none()
+    if there is not None:  # already at the counter for the first order
+        leg.arrived_at = there
+    for o in (order, first):
+        payload = {"rider_id": str(rider.id), "stop": o.stack_seq, "stops": 2}
+        await events.append(db, o.id, "stacked", events.SYSTEM, payload)
+    await db.flush()
+    return rider
+
+
+async def partner(db: AsyncSession, order: Order) -> Order | None:
+    """The other active order riding in the same stack, if any."""
+    if order.stack_seq is None or order.rider_id is None:
+        return None
+    return (
+        await db.execute(
+            select(Order)
+            .where(
+                Order.rider_id == order.rider_id,
+                Order.id != order.id,
+                Order.stack_seq.is_not(None),
+                Order.status.in_(ACTIVE_STATUSES),
+            )
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+
+
+async def stack_ready(db: AsyncSession, order: Order) -> bool:
+    """A stacked order is picked up together with its partner, so only once both are ready — and
+    only by whoever can take the partner's lock at once (skip locked): two looks picking up the
+    same pair from opposite ends would otherwise each hold one order and wait for the other."""
+    other = await partner(db, order)
+    if other is None:
+        return True
+    if other.status not in (OrderStatus.ready, OrderStatus.picked_up):
+        return False
+    return await _lock_order(db, other.id, skip=True) is not None
+
+
+async def open_drop_legs(
+    db: AsyncSession, rider: Rider, stops: list[Order], at: dt.datetime | None
+) -> None:
+    """Pickup: end the orders' legs to the kitchen and route kitchen → each drop in stop order in
+    one request (a single order: one plain leg, as before)."""
+    await db.execute(
+        update(RiderLeg)
+        .where(RiderLeg.order_id.in_([o.id for o in stops]), RiderLeg.ended_at.is_(None))
+        .values(ended_at=clock.now())
+    )
+    home = await restaurant_point(db, stops[0].restaurant_id)
+    start = home if rider.is_sim else (await position_of(db, rider.id) or home)
+    if len(stops) == 1:
+        drop = latlng(stops[0].drop_loc)
+        await open_leg(db, stops[0], rider, LegKind.to_customer, start, drop, at)
+        return
+    found = await routing.route_stops(start, [latlng(o.drop_loc) for o in stops])
+    for i, (o, r) in enumerate(zip(stops, found, strict=True)):
+        # Where the earlier doors are along this leg: its customer is shown only what follows.
+        shared = [
+            {"at_m": round(routing.cumulative(routing.decode(f.polyline))[-1])} for f in found[:i]
+        ]
+        await _add_leg(db, o, rider, LegKind.to_customer, r, at, shared)
+
+
+async def finish(db: AsyncSession, rider: Rider, order: Order) -> None:
+    """`order` leaves the rider (delivered, or reassigned away). With its partner still on board
+    only this order's leg ends; otherwise the rider is free and takes the next waiting order. A
+    reassign unstacks both; a delivered stack keeps its `stack_seq` as history."""
+    # The rider's lock (order → rider, as everywhere) makes two deliveries of one stack in
+    # parallel take turns, so the second sees the first delivered and frees the rider.
+    await db.execute(select(Rider.id).where(Rider.id == rider.id).with_for_update())
+    other = await partner(db, order)
+    if other is None:
+        await release_rider(db, rider)
+        await on_rider_available(db, rider)
+        return
+    if order.status != OrderStatus.delivered:
+        order.stack_seq = other.stack_seq = None
+        for o in (order, other):  # both customers lose the "stop n of 2" line
+            await events.append(db, o.id, "stacked", events.SYSTEM, {"stop": None, "stops": 1})
+    await db.execute(
+        update(RiderLeg)
+        .where(RiderLeg.order_id == order.id, RiderLeg.ended_at.is_(None))
+        .values(ended_at=clock.now())
+    )
+    await db.flush()
+
+
 async def release_rider(db: AsyncSession, rider: Rider) -> None:
     await db.execute(
         update(RiderLeg)
@@ -536,7 +701,7 @@ async def reassign(
         old = (
             await db.execute(select(Rider).where(Rider.id == order.rider_id).with_for_update())
         ).scalar_one()
-        await release_rider(db, old)
+        await finish(db, old, order)  # unstacks; frees the old rider unless a partner stays
         order.rider_id = None
     await _attach(
         db,
@@ -545,6 +710,4 @@ async def reassign(
         "rider_reassigned",
         {"from_rider_id": str(old.id) if old else None, "by": str(actor.user_id)},
     )
-    if old is not None:
-        await on_rider_available(db, old)
     return order

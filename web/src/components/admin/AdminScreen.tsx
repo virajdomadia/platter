@@ -7,7 +7,7 @@ import { Map, type MapMarker, type MapRoute } from "@/components/map/Map";
 import Link from "next/link";
 import { RoleBar } from "@/components/ui/RoleBar";
 import { api, errorMessage, type AdminMap, type AdminOrder, type AdminRider } from "@/lib/api";
-import { age, inr, minutes, STATUS_LABEL } from "@/lib/format";
+import { age, bandLabel, inr, minutes, STATUS_LABEL } from "@/lib/format";
 import { AREA_CENTRE, haversine, type LatLng } from "@/lib/geo";
 import { useEventStream } from "@/lib/stream";
 import { ReassignPicker } from "./ReassignPicker";
@@ -190,7 +190,11 @@ function Board({
       const kind = o.status === "picked_up" ? "to_customer" : "to_restaurant";
       const leg = o.legs.find((l) => l.kind === kind);
       if (!leg) continue;
-      out.push({ id: `${o.id}-${kind}`, polyline: leg.polyline, color: "#7B5CFF", dashed: kind === "to_restaurant" });
+      // v3: a stack is one run: stop 2's leg already passes stop 1, so stop 1's isn't drawn again
+      const partner = o.stack && orders.some((x) => x.id !== o.id && x.stack && x.rider_id === o.rider_id);
+      if (partner && o.stack?.stop === 1) continue;
+      const color = partner ? "#FF7A59" : "#7B5CFF";
+      out.push({ id: `${o.id}-${kind}`, polyline: leg.polyline, color, dashed: kind === "to_restaurant" });
     }
     return out;
   }, [orders]);
@@ -242,6 +246,9 @@ function Board({
         <p className="num">
           <b>{inr(today.revenue_paise)}</b> revenue · avg delivery <b>{today.avg_delivery_s != null ? age(today.avg_delivery_s) : "—"}</b>
         </p>
+        <p className="num" title="Mean absolute error of the ETA promised at accept, over the last 50 deliveries">
+          ETA error <b>{today.eta_mae_s != null ? `±${(today.eta_mae_s / 60).toFixed(1)} min` : "—"}</b> at accept
+        </p>
       </section>
 
       <section className="tile flush ad-map">
@@ -260,6 +267,10 @@ function Board({
               offline
             </span>
             <span className="muted">dashed ring = simulated rider · solid = a real phone sharing GPS</span>
+            <span>
+              <i style={{ background: "#FF7A59", borderRadius: 2 }} />
+              two orders, one rider
+            </span>
           </div>
           {focus.kind !== "all" && (
             <button type="button" className="btn small white ad-reset" onClick={() => onSelect("all", "")}>
@@ -283,6 +294,7 @@ function Board({
                 <col />
                 <col style={{ width: 90 }} />
                 <col style={{ width: 64 }} />
+                <col style={{ width: 96 }} />
                 <col style={{ width: 120 }} />
                 <col style={{ width: 96 }} />
               </colgroup>
@@ -292,6 +304,9 @@ function Board({
                   <th scope="col">Restaurant</th>
                   <th scope="col">Status</th>
                   <th scope="col">Age</th>
+                  <th scope="col" title="The measured band now, and how far it has drifted from the promise made at accept">
+                    ETA
+                  </th>
                   <th scope="col">Rider</th>
                   <th scope="col">
                     <span className="sr-only">Actions</span>
@@ -363,8 +378,18 @@ function Row({
         <span className={`chip ${tone}`}>{STATUS_LABEL[o.status] ?? o.status}</span>
       </td>
       <td className={`num ${stuck ? "ad-stuck" : ""}`}>{age(o.age_s + elapsed)}</td>
+      <td className="num">
+        {o.eta ? bandLabel(o.eta.band) : "—"}
+        {o.eta_error_s != null && Math.abs(o.eta_error_s) >= 60 && (
+          <small className={`ad-drift ${o.eta_error_s > 0 ? "late" : ""}`}>
+            {o.eta_error_s > 0 ? "+" : "−"}
+            {Math.round(Math.abs(o.eta_error_s) / 60)} min
+          </small>
+        )}
+      </td>
       <td title={stuck ?? o.rider_name ?? undefined}>
         {stuck ? <span className="ad-stuck"><span aria-hidden="true">⚠ </span>{stuck}</span> : (o.rider_name ?? "—")}
+        {!stuck && o.stack && <small className="ad-drift"> · stop {o.stack.stop}/{o.stack.stops}</small>}
       </td>
       <td>
         {REASSIGNABLE.has(o.status) && (

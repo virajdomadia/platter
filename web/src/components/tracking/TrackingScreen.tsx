@@ -13,7 +13,7 @@ import { PushOptIn } from "@/components/ui/PushOptIn";
 import { ReorderButton } from "@/components/site/ReorderButton";
 import { RatingCard } from "./RatingCard";
 import { api, errorMessage, type OrderOut } from "@/lib/api";
-import { clock, etaLabel, inr, km, minutes, STATUS_LABEL } from "@/lib/format";
+import { bandLabel, clock, etaLabel, inr, km, minutes, STATUS_LABEL } from "@/lib/format";
 import { cumulative, decode, project, type LatLng } from "@/lib/geo";
 import { useOrderStream } from "@/lib/stream";
 import { toast } from "@/lib/toast";
@@ -84,6 +84,8 @@ export function TrackingScreen({ initial }: { initial: OrderOut }) {
   const weak = onTheRoad && live.fixAt > 0 && now - live.fixAt > WEAK_AFTER_MS;
   const eta = live.eta;
   const close = eta && eta.eta_s <= 180;
+  // v3 batching: the rider drops another order first (never whose, or where).
+  const dropBefore = !!o.stack && o.stack.stop > 1 && ["accepted", "preparing", "ready", "picked_up"].includes(status);
 
   const remaining = useMemo(() => {
     if (!leg || !live.fix || status !== "picked_up") return null;
@@ -208,10 +210,16 @@ export function TrackingScreen({ initial }: { initial: OrderOut }) {
               {eta.method === "line" && <span style={{ fontSize: 26 }}>≈ </span>}
               <span className="roll"><span key={minutes(eta.eta_s)}>{minutes(eta.eta_s)}</span></span> min
             </b>
+            <small className="num">Arriving in {bandLabel(eta.band)}, measured from this kitchen&apos;s last 20 orders</small>
             <small>
               {status === "placed" ? "waiting for the kitchen to accept" : eta.phase === "cooking" ? "kitchen is cooking" : eta.phase === "to_restaurant" ? "rider heading to the kitchen" : remaining !== null ? `${km(remaining)} to go` : "on the way to you"}
               {eta.method === "line" ? " · straight-line estimate" : ""}
             </small>
+            {dropBefore && (
+              <small className="chip lemon" style={{ marginTop: 6, alignSelf: "flex-start" }}>
+                One more drop before yours: your rider carries two orders from {o.restaurant.name}
+              </small>
+            )}
           </>
         ) : (
           <>

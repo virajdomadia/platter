@@ -17,6 +17,8 @@ class Settings(BaseSettings):
     )
 
     database_url: SecretStr | None = None
+    # v3: the direct (unpooled) URL, for LISTEN only (core/notify.py). Unset = streams poll.
+    database_direct_url: SecretStr | None = None
     web_url: str = "http://localhost:3000"
     # Shared with the web's /api/revalidate route; unset = menu changes wait out the page cache.
     revalidate_secret: SecretStr | None = None

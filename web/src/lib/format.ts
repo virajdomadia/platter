@@ -19,6 +19,13 @@ export function etaLabel(seconds: number, method?: string): string {
   return `${method === "line" ? "≈ " : ""}${minutes(seconds)} min`;
 }
 
+/** v3 measured band: "18–24 min" (low rounded down, high up; never inverted). */
+export function bandLabel(band: readonly [number, number] | number[], method?: string): string {
+  const lo = Math.floor(Math.min(band[0], band[1]) / 60);
+  const hi = Math.max(lo + 1, Math.ceil(Math.max(band[0], band[1]) / 60));
+  return `${method === "line" ? "≈ " : ""}${lo}–${hi} min`;
+}
+
 export function clock(iso: string): string {
   return new Date(iso).toLocaleTimeString("en-IN", {
     hour: "numeric",

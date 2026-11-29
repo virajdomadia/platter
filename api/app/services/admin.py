@@ -18,6 +18,7 @@ from app import schemas as s
 from app.core import clock
 from app.models import (
     ACTIVE_STATUSES,
+    EtaLog,
     Order,
     OrderStatus,
     Restaurant,
@@ -25,7 +26,7 @@ from app.models import (
     RiderLeg,
 )
 from app.models.geo import latlng
-from app.services import dispatch, routing, views
+from app.services import dispatch, eta, routing, views
 
 S = OrderStatus
 IST = ZoneInfo("Asia/Kolkata")
@@ -151,6 +152,18 @@ async def admin_order(
     dlat, dlng = latlng(order.drop_loc)
     placed = order.placed_at or order.created_at
     attempts = await views.offer_attempts(db, order.id)
+    leg = next((lg for lg in legs if lg.ended_at is None), None)
+    fix = await views.rider_fix(db, rider, leg, order.id) if rider else None
+    now_eta = await views.eta_for(db, order, restaurant, leg, fix)
+    promised = (
+        await db.execute(
+            select(EtaLog).where(EtaLog.order_id == order.id, EtaLog.phase == "accepted")
+        )
+    ).scalar_one_or_none()
+    drift = None
+    if promised is not None and now_eta is not None:
+        due = promised.at + dt.timedelta(seconds=promised.predicted_s)
+        drift = round((now + dt.timedelta(seconds=now_eta.eta_s) - due).total_seconds())
     return s.AdminOrder(
         id=str(order.id),
         number=order.number,
@@ -166,6 +179,9 @@ async def admin_order(
         legs=[views.route_out(lg) for lg in legs],
         total_paise=order.total_paise,
         offer_attempts=attempts,
+        stack=views.stack_of(order),
+        eta=now_eta,
+        eta_error_s=drift,
     )
 
 
@@ -208,6 +224,7 @@ async def today(db: AsyncSession) -> s.AdminToday:
         delivered=int(delivered[0]),
         revenue_paise=int(placed[1]),
         avg_delivery_s=int(delivered[1]) if delivered[1] is not None else None,
+        eta_mae_s=await eta.mean_abs_error(db, "accepted", demo=True),
     )
 
 

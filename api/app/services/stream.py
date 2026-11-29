@@ -4,13 +4,17 @@
 Postgres is the bus. Every tick (1 s) the loop advances the lazy simulation for its scope, then
 reads `order_events where seq > $cursor` — the durable log — and rider positions newer than its
 position cursor, and yields them as SSE frames with `id: {seq}:{pos_ms}`. A reconnect sends that
-id back as `Last-Event-ID`, so the loop replays exactly what was missed, from the log. (v3 adds
-`LISTEN/NOTIFY` only as a wake-up for this same read; the log stays the source of truth.)
+id back as `Last-Event-ID`, so the loop replays exactly what was missed, from the log.
+v3 `LISTEN/NOTIFY` (core/notify.py) only wakes the loop for this same read: a new event in scope,
+or a fix from the order's rider, is read at once. With nothing to animate (no sim on the move, no
+board or map) the timed tick slows to a 5-s safety poll, which also catches a lost notification.
+Without a listener the loop polls every second, as in v1.
 The loop closes itself at 280 s with `event: reconnect` (Vercel's function limit is 300 s).
 """
 
 import asyncio
 import json
+import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
@@ -21,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import clock
 from app.core.db import SessionFactory
+from app.core.notify import Listener
 from app.models import (
     ACTIVE_STATUSES,
     LegKind,
@@ -39,6 +44,7 @@ from app.services.dispatch import OFFER_KINDS
 from app.services.events import STATUS_KINDS
 
 TICK_S = 1.0
+SAFETY_POLL_S = 5.0
 PING_EVERY_S = 15
 RESTAURANT_RIDERS_EVERY = 3  # ticks
 ADMIN_RIDERS_EVERY = 2  # ticks
@@ -102,13 +108,19 @@ def event_frame(ev: OrderEvent, cursor: Cursor, scope: ScopeKind = "admin") -> s
         }
         data = {"order_id": oid, "rider": rider, "from_rider_id": p.get("from_rider_id")}
         return frame(ev.kind, data, cursor.id)
+    if ev.kind == "stacked":  # v3: which drop of the run this order is, never the other's
+        data = {"order_id": oid, "stop": ev.payload.get("stop"), "stops": ev.payload.get("stops")}
+        return frame("stacked", data, cursor.id)
     if ev.kind == "route":
         p = ev.payload
+        polyline = p.get("polyline") or ""
+        if scope == "order":  # a stack's second customer never sees the first one's door
+            polyline = routing.own_part(polyline, p.get("stops"))
         data = {
             "order_id": oid,
             "leg_id": p.get("leg_id"),
             "kind": p.get("kind"),
-            "polyline": p.get("polyline"),
+            "polyline": polyline,
             "distance_m": p.get("distance_m"),
             "duration_s": p.get("duration_s"),
             "method": p.get("method"),
@@ -176,8 +188,14 @@ async def _advance(db: AsyncSession, scope: Scope) -> None:
 
 
 async def _order_positions(
-    db: AsyncSession, order_id: uuid.UUID, cursor: Cursor, status_changed: bool, last_eta: list
+    db: AsyncSession,
+    order_id: uuid.UUID,
+    cursor: Cursor,
+    status_changed: bool,
+    last_eta: list,
+    watch: dict | None = None,
 ) -> list[str]:
+    """`watch` learns the order's rider (whose fixes wake the loop) and whether a sim is moving."""
     order = await db.get(Order, order_id, populate_existing=True)
     if order is None or order.status not in ACTIVE_STATUSES:
         return []
@@ -188,6 +206,8 @@ async def _order_positions(
     if order.rider_id is not None:
         rider = await db.get(Rider, order.rider_id)
         assert rider is not None  # noqa: S101
+        if watch is not None:
+            watch.update(rider=str(rider.id), sim=rider.is_sim and leg is not None)
         fix = await views.rider_fix(db, rider, leg, order.id)
         if fix is not None:
             fix_ms = clock.ms(fix.at)
@@ -251,11 +271,13 @@ async def stream(
     lifetime_s: int = 280,
     sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
     on_tick: Callable[[AsyncSession, int], Awaitable[Any]] | None = None,
+    listener: Listener | None = None,
 ) -> AsyncIterator[str]:
     started = clock.now()
     last_ping = started
     tick = 0
     last_eta: list = []
+    watch: dict = {"rider": None, "sim": False}
     yield "retry: 1000\n\n"
 
     # Prime: a fresh page needs no second request. An order stream opens with the whole order;
@@ -276,43 +298,78 @@ async def stream(
                 cursor = Cursor(await views.max_seq(db), clock.ms(clock.now()))
                 yield frame("ready", {"seq": cursor.seq}, cursor.id)
 
-    while True:
-        if await is_disconnected():
-            return
-        if (clock.now() - started).total_seconds() >= lifetime_s:
-            yield frame("reconnect", {"after_ms": 1000}, cursor.id)
-            return
-        status_changed = False
-        async with factory() as db:
-            if tick > 0 and (scope.kind != "admin" or tick % ADMIN_RIDERS_EVERY == 0):
-                await _advance(db, scope)
-            if on_tick is not None:
-                await on_tick(db, tick)
-                await db.commit()
-                await push.drain(db)
-            q = _scope_filter(select(OrderEvent), scope).where(OrderEvent.seq > cursor.seq)
-            for ev in (await db.execute(q.order_by(OrderEvent.seq).limit(500))).scalars():
-                cursor.seq = ev.seq
-                if ev.kind in STATUS_KINDS or ev.kind == "route":
-                    status_changed = True
-                out = event_frame(ev, cursor, scope.kind)
-                if out:
-                    yield out
-            if scope.kind == "order":
-                for out in await _order_positions(db, scope.id, cursor, status_changed, last_eta):  # type: ignore[arg-type]
-                    yield out
-            elif scope.kind == "restaurant" and tick % RESTAURANT_RIDERS_EVERY == 0:
-                for out in await _restaurant_riders(db, scope.id, cursor):  # type: ignore[arg-type]
-                    yield out
-            elif scope.kind == "admin" and tick % ADMIN_RIDERS_EVERY == 0:
-                riders = await admin_service.riders(db)
-                cursor.pos_ms = clock.ms(clock.now())
-                yield frame(
-                    "riders", {"riders": [r.model_dump(mode="json") for r in riders]}, cursor.id
-                )
-        now = clock.now()
-        if (now - last_ping).total_seconds() >= PING_EVERY_S:
-            last_ping = now
-            yield frame("ping", {"at": now.isoformat()})
-        tick += 1
-        await sleep(TICK_S)
+    def wants(payload: str) -> bool:
+        kind, _, ident = payload.partition(":")
+        if kind == "e":
+            return scope.kind != "order" or ident == str(scope.id)
+        return scope.kind == "order" and ident == watch["rider"]
+
+    waiter = await listener.subscribe(wants) if listener is not None else None
+    woke = False  # this pass was woken by a notification, not by the tick
+    next_tick = time.monotonic()
+    try:
+        while True:
+            if await is_disconnected():
+                return
+            if (clock.now() - started).total_seconds() >= lifetime_s:
+                yield frame("reconnect", {"after_ms": 1000}, cursor.id)
+                return
+            status_changed = False
+            ticked = not woke
+            async with factory() as db:
+                if (
+                    ticked
+                    and tick > 0
+                    and (scope.kind != "admin" or tick % ADMIN_RIDERS_EVERY == 0)
+                ):
+                    await _advance(db, scope)
+                if ticked and on_tick is not None:
+                    await on_tick(db, tick)
+                    await db.commit()
+                    await push.drain(db)
+                q = _scope_filter(select(OrderEvent), scope).where(OrderEvent.seq > cursor.seq)
+                for ev in (await db.execute(q.order_by(OrderEvent.seq).limit(500))).scalars():
+                    cursor.seq = ev.seq
+                    if ev.kind in STATUS_KINDS or ev.kind in ("route", "stacked"):
+                        status_changed = True
+                    out = event_frame(ev, cursor, scope.kind)
+                    if out:
+                        yield out
+                if scope.kind == "order":
+                    for out in await _order_positions(
+                        db,
+                        scope.id,  # type: ignore[arg-type]
+                        cursor,
+                        status_changed,
+                        last_eta,
+                        watch,
+                    ):
+                        yield out
+                elif scope.kind == "restaurant" and ticked and tick % RESTAURANT_RIDERS_EVERY == 0:
+                    for out in await _restaurant_riders(db, scope.id, cursor):  # type: ignore[arg-type]
+                        yield out
+                elif scope.kind == "admin" and ticked and tick % ADMIN_RIDERS_EVERY == 0:
+                    riders = await admin_service.riders(db)
+                    cursor.pos_ms = clock.ms(clock.now())
+                    yield frame(
+                        "riders", {"riders": [r.model_dump(mode="json") for r in riders]}, cursor.id
+                    )
+            now = clock.now()
+            if (now - last_ping).total_seconds() >= PING_EVERY_S:
+                last_ping = now
+                yield frame("ping", {"at": now.isoformat()})
+            if ticked:
+                tick += 1
+            if waiter is not None and listener is not None and listener.live:
+                # Animated scopes keep the 1-s tick (a sim gliding, the board, the map); otherwise
+                # the tick is only the safety poll. A notification wakes the loop in between.
+                if ticked:
+                    animated = scope.kind in ("restaurant", "admin") or watch["sim"]
+                    next_tick = time.monotonic() + (TICK_S if animated else SAFETY_POLL_S)
+                woke = await waiter.wait(next_tick - time.monotonic())
+            else:
+                woke = False
+                await sleep(TICK_S)
+    finally:
+        if waiter is not None and listener is not None:
+            await listener.unsubscribe(waiter)

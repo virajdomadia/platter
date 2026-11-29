@@ -18,6 +18,7 @@ LatLng = tuple[float, float]
 LINE_FACTOR = 1.3
 LINE_SPEED_KMH = 22.0
 OSRM_TIMEOUT_S = 3.0
+PAST_DOOR_M = 150
 EARTH_M = 6_371_000.0
 
 
@@ -183,3 +184,53 @@ async def route(a: LatLng, b: LatLng) -> Route:
         duration_s=round(found["duration"]),
         method="osrm",
     )
+
+
+def head(points: list[LatLng], distance: float) -> list[LatLng]:
+    """The line's first `distance` metres."""
+    cum = cumulative(points)
+    end, _ = point_at(points, cum, distance)
+    return [p for p, c in zip(points, cum, strict=True) if c < distance] + [end]
+
+
+def own_part(polyline: str, stops: list[dict] | None) -> str:
+    """What a stack's second customer sees: the polyline from a little past the last earlier door
+    (so its first vertex isn't that door). shortcut: the rider's live marker still pauses there,
+    as in any batched delivery app; hide positions near it if that ever matters."""
+    if not stops:
+        return polyline
+    points = decode(polyline)
+    cum = cumulative(points)
+    cut = min(cum[-1], max(s["at_m"] for s in stops) + PAST_DOOR_M)
+    start, _ = point_at(points, cum, cut)
+    return encode([start] + [p for p, c in zip(points, cum, strict=True) if c > cut])
+
+
+async def route_stops(start: LatLng, stops: list[LatLng]) -> list[Route]:
+    """v3 batching: one OSRM request start → stop 1 → stop 2 …; route i runs from `start` to stop i
+    along it (each order's leg ends at its own door)."""
+    found = await fetch_osrm([start, *stops])
+    if not found or len(found.get("legs") or []) != len(stops):
+        points, out, distance = [start], [], 0.0
+        for stop in stops:
+            distance += haversine(points[-1], stop) * LINE_FACTOR
+            points.append(stop)
+            out.append(
+                Route(
+                    encode(points),
+                    round(distance),
+                    round(distance / (LINE_SPEED_KMH / 3.6)),
+                    "line",
+                )
+            )
+        return out
+    points = decode(found["geometry"])
+    total = cumulative(points)[-1]
+    out, distance, duration = [], 0.0, 0.0
+    for leg in found["legs"]:
+        distance += leg["distance"]
+        duration += leg["duration"]
+        # OSRM's leg distances sum to the geometry's length; scale in case of rounding drift.
+        cut = total * distance / max(1.0, float(found["distance"]))
+        out.append(Route(encode(head(points, cut)), round(distance), round(duration), "osrm"))
+    return out

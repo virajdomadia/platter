@@ -2,7 +2,7 @@
 
 **Hot food, tracked to your door.** A four-sided food-delivery platform for one Bengaluru neighbourhood (Koramangala + HSR Layout): customers order from kitchens that can actually reach them, restaurants run a live order board, riders get dispatched and share their GPS from a phone, and an admin sees every order and rider on one map — and the rider moves on the customer's map in real time.
 
-> Status: **v1 Kitchen and v2 Rush built** (milestones 1.0–1.2, 2.0–2.1). One of six portfolio projects by [Viraj Domadia](https://virajdomadia.com). Live: https://platter.virajdomadia.com (Web Push needs the VAPID keys set on the API; without them it stays off).
+> Status: **v1 Kitchen and v2 Rush built** (milestones 1.0–1.2, 2.0–2.1); **v3 Fleet** 3.0 (smarter dispatch) in review. One of six portfolio projects by [Viraj Domadia](https://virajdomadia.com). Live: https://platter.virajdomadia.com (Web Push needs the VAPID keys set on the API; without them it stays off).
 
 ## Try it
 Every side has a one-tap demo login on the home page and `/sign-in`:
@@ -25,6 +25,8 @@ The one-tap demo logins are public, so they are a **partition**, not just accoun
 - **Humans in the dispatch loop (v2)**: a 30-second offer per rider, up to five riders; every outcome (accept, decline, timeout) is one conditional `update … where state = 'sent'` after the order's row lock, so an accept racing its own timeout, or two phones accepting, has exactly one winner (tested concurrently).
 - **Money to three parties (v2)**: a delivered order writes ledger entries (kitchen 80% of the food, platform the rest, rider ₹30 + ₹8/km, platform the delivery margin) that always sum to what the customer paid; a paid order that won't arrive is refunded once (a unique row before Razorpay is called); payouts can't exceed a balance, even when two land at once.
 - **Web Push (v2)** from the same event log, sent after commit with fixed templates (no visitor-typed text on a lock screen), each subscription tied to its browser session.
+- **Batching (v3)**: a second order from the same kitchen whose drop is within 1.5 km of the first's line (`ST_DWithin` on `ST_MakeLine`) rides with the same rider: one pickup, one 3-waypoint OSRM route, the nearer door first, each order delivered on its own with its own ETA. The other customer is told "one more drop before yours", never whose or where.
+- **Measured ETA bands (v3)**: prep is the average ± SD of the kitchen's own last 20 accepted → ready, speed the rider's own median over their last 10 drops; every promise made at accept is logged and scored on delivery (`eta_log`). On the seeded history the mean absolute error at accept is **≈ 1.8 min** (test bound: ≤ 4 min).
 
 ## How the bus works
 Every status change appends a row to `order_events` (commit-ordered `seq`: events are buffered in the transaction and inserted at commit under `pg_advisory_xact_lock(1)`, after its row locks, so a slow OSRM call never holds the lock). Riders POST GPS fixes into `rider_positions`. One stream loop in `api/app/services/stream.py` serves four scopes (order, restaurant, rider, admin): every second it advances the lazy simulation for its scope, reads `order_events where seq > $cursor` and positions newer than its position cursor, and yields SSE frames with `id: {seq}:{pos_ms}`. It closes itself at 280 s; the browser reconnects with `Last-Event-ID` and the loop replays exactly what was missed — `order_events` is the durable log, so a dropped connection loses nothing.
@@ -48,14 +50,23 @@ sequenceDiagram
   API-->>CU: replays events > 4312, positions after that ms — nothing missed
 ```
 
-v1 polls the log once a second. v3 adds `LISTEN/NOTIFY` purely as a wake-up for the same read (the log stays the source of truth) and publishes measured latency. ETAs are remaining prep + the remaining route at the rider's own speed; v3's ETA range is *measured from our own history* (average ± 1 SD of the restaurant's last 20 orders) — never "learned".
+v1 polls the log once a second. v3 adds `LISTEN/NOTIFY` purely as a wake-up for the same read: a trigger on `order_events` and `rider_positions` calls `pg_notify`, one connection per API instance listens on the direct (unpooled) URL `DATABASE_DIRECT_URL`, and a woken loop reads the log by seq exactly as before (a reconnect still replays by seq). With nothing animated on screen the loop's own tick drops to a 5-s safety poll, which also catches any notification that never arrives. No direct URL, or a connection that fails or drops: the loops go back to polling every second, with one log line.
+
+**Measured latency, rider POST → customer `rider` event** (`api/scripts/measure_latency.py`, 50 fixes, local API + Postgres 18):
+
+| Mode | p50 | p95 |
+|---|---|---|
+| `LISTEN/NOTIFY` (v3) | 18 ms | 30 ms |
+| Polling every 1 s (v1, no `DATABASE_DIRECT_URL`) | 565 ms | 1 019 ms |
+
+ETAs are remaining prep + the remaining route at the rider's own speed; v3's ETA range is *measured from our own history* (average ± 1 SD of the restaurant's last 20 orders) — never "learned".
 
 ## Stack
 Next.js 15 (App Router) · TypeScript · Tailwind 4 · MapLibre GL + OpenFreeMap · FastAPI (Python 3.12, uv) · SQLAlchemy 2 async + GeoAlchemy2 + Alembic · Neon Postgres + PostGIS · SSE · OSRM · Photon · Razorpay (test mode) · Vercel (built on GitHub Actions)
 
 ## Repo
 ```
-api/   FastAPI — app/{core,models,schemas,routers,services,seed}, alembic/, tests/ (134 tests, PostGIS), scripts/
+api/   FastAPI — app/{core,models,schemas,routers,services,seed}, alembic/, tests/ (PostGIS), scripts/
 web/   Next.js — app/(site) customer · (restaurant) board · (rider) PWA · (admin) map; components/; lib/; tests/
 docs/  03 requirements + flows · 04 technical design + UI · 05 architecture · 06 data + API · 07 plan · 12 security + performance
 ```
@@ -69,7 +80,8 @@ uv sync
 export DB=postgresql+asyncpg://postgres@localhost:5432/platter
 ALEMBIC_URL=$DB uv run alembic upgrade head
 SEED_DATABASE_URL=$DB uv run python -m app.seed.seed      # add --offline to skip OSRM
-DATABASE_URL=$DB uv run uvicorn app.main:app --port 8000  # /docs for the API
+DATABASE_URL=$DB DATABASE_DIRECT_URL=$DB uv run uvicorn app.main:app --port 8000  # /docs
+uv run python -m scripts.measure_latency --api http://localhost:8000   # p50 / p95
 TEST_DATABASE_URL=postgresql+asyncpg://postgres@localhost:5432/platter_test uv run pytest
 
 # web (another terminal)

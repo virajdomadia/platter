@@ -19,6 +19,7 @@ export const EVENTS = [
   "riders",
   "eta",
   "offer",
+  "stacked",
   "ping",
   "reconnect",
 ] as const;
@@ -99,7 +100,8 @@ type Action =
   | { type: "route"; data: RouteOut }
   | { type: "rider"; data: RiderFix }
   | { type: "eta"; data: EtaOut }
-  | { type: "offer"; data: { attempt?: number | null } };
+  | { type: "offer"; data: { attempt?: number | null } }
+  | { type: "stacked"; data: { stop: number | null; stops: number } };
 
 const ACTIVE = new Set(["placed", "accepted", "preparing", "ready", "picked_up"]);
 
@@ -147,6 +149,11 @@ export function liveReducer(state: Live, action: Action): Live {
       const asked = Math.max(state.order.offer_attempts ?? 0, action.data.attempt ?? 0);
       return { ...state, order: { ...state.order, offer_attempts: asked } };
     }
+    case "stacked": // v3: this order rides with another from the same kitchen
+      return {
+        ...state,
+        order: { ...state.order, stack: action.data.stop && action.data.stops > 1 ? { stop: action.data.stop, stops: action.data.stops } : null },
+      };
   }
 }
 
@@ -164,6 +171,7 @@ export function useOrderStream(initial: OrderOut) {
     else if (name === "rider") dispatch({ type: "rider", data: data as RiderFix });
     else if (name === "eta") dispatch({ type: "eta", data: data as EtaOut });
     else if (name === "offer") dispatch({ type: "offer", data: data as { attempt?: number | null } });
+    else if (name === "stacked") dispatch({ type: "stacked", data: data as { stop: number | null; stops: number } });
   });
   return { live, stream };
 }

@@ -56,7 +56,9 @@ async def upsert_position(
     *,
     order_id: uuid.UUID | None = None,
     client_at: dt.datetime | None = None,
+    track_only: bool = False,
 ) -> None:
+    """`track_only`: only a trail point (a second order on board, v3)."""
     now = clock.now()
     params = {
         "rider": rider_id,
@@ -67,19 +69,21 @@ async def upsert_position(
         "now": now,
         "client_at": client_at,
     }
-    await db.execute(
-        text(
-            """
-            insert into rider_positions (rider_id, loc, heading, speed_mps, recorded_at, client_at)
-            values (:rider, ST_SetSRID(ST_MakePoint(:lng, :lat), 4326)::geography, :heading,
-                    :speed, :now, :client_at)
-            on conflict (rider_id) do update set loc = excluded.loc, heading = excluded.heading,
-              speed_mps = excluded.speed_mps, recorded_at = excluded.recorded_at,
-              client_at = excluded.client_at
-            """
-        ),
-        params,
-    )
+    if not track_only:
+        await db.execute(
+            text(
+                """
+                insert into rider_positions
+                  (rider_id, loc, heading, speed_mps, recorded_at, client_at)
+                values (:rider, ST_SetSRID(ST_MakePoint(:lng, :lat), 4326)::geography, :heading,
+                        :speed, :now, :client_at)
+                on conflict (rider_id) do update set loc = excluded.loc,
+                  heading = excluded.heading, speed_mps = excluded.speed_mps,
+                  recorded_at = excluded.recorded_at, client_at = excluded.client_at
+                """
+            ),
+            params,
+        )
     if order_id is not None:
         await db.execute(
             text(
@@ -194,9 +198,10 @@ async def _advance_leg(db: AsyncSession, order: Order, leg: RiderLeg, rider: Rid
             leg.arrived_at = leg.started_at + dt.timedelta(seconds=leg.duration_s)
             await upsert_position(db, rider.id, p, heading, 0.0, order_id=order.id)
             await db.flush()
-        if order.status == S.ready:
+        if order.status == S.ready and await dispatch.stack_ready(db, order):  # locks a partner
             arrived = leg.arrived_at or now
-            picked = max(arrived, order.ready_at or arrived)
+            other = await dispatch.partner(db, order)
+            picked = max(arrived, order.ready_at or arrived, (other and other.ready_at) or arrived)
             await orders.transition(db, order.id, S.picked_up, actor, at=picked)
     else:
         await upsert_position(db, rider.id, p, heading, 0.0, order_id=order.id)
