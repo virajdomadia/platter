@@ -2,17 +2,20 @@
 
 * **Which restaurant an owner edits.** A real owner edits their live restaurant. The public demo
   kitchen login edits a private **sandbox copy** (`restaurants.is_sandbox`): never listed, no public
-  page, no orders, and rebuilt from the live menu on every demo sign-in. So an anonymous visitor
-  can try every part of the editor without changing what real customers see.
+  page, no orders. A demo sign-in rebuilds it from the live menu only once nobody has used the
+  editor for 30 minutes, so a second visitor never pulls the menu out from under a first one's
+  open editor. So an anonymous visitor can try every part of the editor without changing what
+  real customers see.
 * **Photos come from the library** — the CC dish photos already served by the web (every seeded
   dish and cover). An upload would let an anonymous visitor host files on the platform.
   shortcut: no uploads, until real (non-demo) owners exist; then the Blob client token of 06 §B.
 """
 
+import datetime as dt
 import re
 import uuid
 
-from sqlalchemy import delete, func, select, text, union
+from sqlalchemy import delete, func, select, text, union, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import clock
@@ -21,6 +24,7 @@ from app.models import MenuCategory, MenuItem, Restaurant, Role, User
 from app.services import hours
 
 SANDBOX_SUFFIX = "-sandbox"
+SANDBOX_IDLE = dt.timedelta(minutes=30)
 TIME = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$|^24:00$")
 
 
@@ -57,6 +61,20 @@ async def sandbox_of(db: AsyncSession, live: Restaurant) -> Restaurant:
         await db.execute(select(Restaurant).where(Restaurant.slug == slug))
     ).scalar_one_or_none()
     return found or await reset_sandbox(db, live)
+
+
+async def refresh_sandbox(db: AsyncSession, live: Restaurant) -> None:
+    """At a demo sign-in: rebuild the sandbox if it is missing or idle for 30 minutes. A sandbox
+    has no board, so its `board_seen_at` records the editor's last use (`editable`)."""
+    slug = f"{live.slug}{SANDBOX_SUFFIX}"
+    sb = (await db.execute(select(Restaurant).where(Restaurant.slug == slug))).scalar_one_or_none()
+    if sb is None or sb.board_seen_at is None or sb.board_seen_at < clock.now() - SANDBOX_IDLE:
+        await reset_sandbox(db, live)
+    else:  # in use: keep its ids (an open editor's saves still land), but no visitor can leave
+        # the next one a kitchen with every dish switched off
+        await db.execute(
+            update(MenuItem).where(MenuItem.restaurant_id == sb.id).values(is_available=True)
+        )
 
 
 async def reset_sandbox(db: AsyncSession, live: Restaurant) -> Restaurant:
@@ -112,13 +130,19 @@ async def reset_sandbox(db: AsyncSession, live: Restaurant) -> Restaurant:
             ),
             {"sb": sb.id, "cat": copy.id, "src": c.id},
         )
+    sb.board_seen_at = clock.now()
     await db.flush()
     return sb
 
 
 async def editable(db: AsyncSession, owner: User, live: Restaurant) -> Restaurant:
-    """The restaurant this owner's editor writes to: the sandbox for the public demo login."""
-    return await sandbox_of(db, live) if owner.is_demo else live
+    """The restaurant this owner's editor writes to: the sandbox for the public demo login (each
+    use keeps it from being rebuilt for 30 minutes)."""
+    if not owner.is_demo:
+        return live
+    sb = await sandbox_of(db, live)
+    sb.board_seen_at = clock.now()
+    return sb
 
 
 async def category_of(db: AsyncSession, r: Restaurant, category_id: uuid.UUID) -> MenuCategory:

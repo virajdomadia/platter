@@ -1,10 +1,11 @@
 """Customer orders (06 §C): quote, place (COD / Razorpay), verify, list, read, cancel, stream."""
 
+import datetime as dt
 import uuid
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -151,8 +152,7 @@ async def verify(
         settings, order.razorpay_order_id, body.razorpay_payment_id, body.razorpay_signature
     ):
         raise ApiError(400, "bad_signature", "We couldn't confirm that payment")
-    await razorpay.capture(settings, body.razorpay_payment_id, order.total_paise)
-    order = await orders.mark_paid(db, order.id, body.razorpay_payment_id) or order
+    order = await orders.take_payment(db, settings, order.id, body.razorpay_payment_id) or order
     await db.commit()
     if order.status == OrderStatus.expired:
         await refunds.send(db, settings, order.id)
@@ -160,6 +160,13 @@ async def verify(
             409,
             "payment_late",
             "Your payment came after this order expired. It will be refunded; please order again.",
+        )
+    if order.razorpay_payment_id != body.razorpay_payment_id:
+        raise ApiError(
+            409,
+            "already_paid",
+            "This order was already paid, so we didn't keep this second payment."
+            " It goes back to you; your bank shows it within a few days.",
         )
     return await views.order_out(db, order)
 
@@ -189,10 +196,12 @@ async def read(
     order_id: uuid.UUID,
     user: User = Depends(auth.require_user),
     db: AsyncSession = Depends(get_session),
+    settings: Settings = Depends(current_settings),
 ) -> s.OrderOut:
     await own_order(db, order_id, user)
     await sim.advance(db, order_ids=[order_id])
     await db.commit()
+    await refunds.send(db, settings, order_id, stale_only=True)  # a refund left stuck: retry it
     return await views.order_out(db, await own_order(db, order_id, user))
 
 
@@ -244,7 +253,22 @@ async def rate(
     )
     if done.scalar_one_or_none() is None:
         raise ApiError(409, "already_rated", "You've already rated this order")
-    if not order.is_demo:
+    # One account moves a kitchen's public score once a day at most, however many cash orders it
+    # places and rates (review 2026-11-29 L4); every rating is still kept.
+    earlier = (
+        await db.execute(
+            select(func.count())
+            .select_from(Rating)
+            .join(Order, Order.id == Rating.order_id)
+            .where(
+                Order.user_id == user.id,
+                Order.restaurant_id == order.restaurant_id,
+                Order.id != order.id,
+                Rating.created_at > clock.now() - dt.timedelta(days=1),
+            )
+        )
+    ).scalar_one()
+    if not order.is_demo and not earlier:
         await db.execute(
             update(Restaurant)
             .where(Restaurant.id == order.restaurant_id)

@@ -125,6 +125,7 @@ async def eta_for(
     return s.EtaOut(**found.as_event(str(order.id)))  # type: ignore[arg-type]
 
 
+DEMO_NOTE_SHOWN = dt.timedelta(minutes=10)
 RATING_PRIOR = 10  # the seeded score counts as ten ratings, so one review can't swing it
 
 
@@ -303,7 +304,10 @@ async def rating_of(db: AsyncSession, order_id: uuid.UUID) -> s.RatingOut | None
     r = (await db.execute(select(Rating).where(Rating.order_id == order_id))).scalar_one_or_none()
     if r is None:
         return None
-    return s.RatingOut(restaurant_stars=r.restaurant_stars, rider_stars=r.rider_stars, line=r.line)
+    # The demo customer is shared: a visitor's note is shown back to them for a few minutes, never
+    # to the next visitor opening past orders (review 2026-11-29 L3).
+    line = None if r.is_demo and r.created_at < clock.now() - DEMO_NOTE_SHOWN else r.line
+    return s.RatingOut(restaurant_stars=r.restaurant_stars, rider_stars=r.rider_stars, line=line)
 
 
 async def order_card(db: AsyncSession, order: Order) -> s.OrderCard:

@@ -67,8 +67,70 @@ async def test_a_refused_capture_raises_and_logs_razorpays_reason(monkeypatch, c
 
 
 async def test_a_refused_refund_logs_razorpays_reason(monkeypatch, caplog):
-    fake_http(monkeypatch, lambda r: refusal("The payment has not been captured"))
+    def handler(r: httpx.Request) -> httpx.Response:
+        if r.method == "GET":
+            return httpx.Response(200, json={"items": []})
+        return refusal("The payment has not been captured")
+
+    fake_http(monkeypatch, handler)
     with caplog.at_level(logging.WARNING), pytest.raises(ApiError) as e:
         await razorpay.refund(app_settings(), "pay_4", 12900, receipt="PL-1")
     assert e.value.code == "refund_failed"
     assert "has not been captured" in caplog.text
+
+
+def calls(seen: list[httpx.Request]) -> list[tuple[str, str]]:
+    return [(r.method, r.url.path) for r in seen]
+
+
+async def test_a_refund_that_already_happened_is_found_not_refused(monkeypatch):
+    """Review 2026-11-29 M3: the process died after Razorpay took the refund; the retry asks
+    first and records that refund, instead of a refusal that would read as `failed`."""
+    items = [
+        {"id": "rfnd_bad", "amount": 12900, "status": "failed"},
+        {"id": "rfnd_old", "amount": 12900, "status": "processed"},
+    ]
+    seen = fake_http(monkeypatch, lambda r: httpx.Response(200, json={"items": items}))
+    assert await razorpay.refund(app_settings(), "pay_5", 12900, receipt="PL-1") == "rfnd_old"
+    assert calls(seen) == [("GET", "/v1/payments/pay_5/refunds")]
+
+
+async def test_a_new_refund_asks_first_then_sends(monkeypatch):
+    def handler(r: httpx.Request) -> httpx.Response:
+        if r.method == "GET":
+            return httpx.Response(200, json={"items": []})
+        return httpx.Response(200, json={"id": "rfnd_new"})
+
+    seen = fake_http(monkeypatch, handler)
+    assert await razorpay.refund(app_settings(), "pay_6", 12900, receipt="PL-1") == "rfnd_new"
+    assert calls(seen) == [
+        ("GET", "/v1/payments/pay_6/refunds"),
+        ("POST", "/v1/payments/pay_6/refund"),
+    ]
+
+
+async def test_releasing_an_authorized_payment_leaves_it_for_razorpay_to_void(monkeypatch):
+    seen = fake_http(monkeypatch, lambda r: httpx.Response(200, json={"status": "authorized"}))
+    assert await razorpay.release(app_settings(), "pay_7", 12900, receipt="PL-1") == "authorized"
+    assert calls(seen) == [("GET", "/v1/payments/pay_7")]  # never captured, never refunded
+
+
+async def test_releasing_a_captured_payment_refunds_it(monkeypatch):
+    def handler(r: httpx.Request) -> httpx.Response:
+        if r.url.path.endswith("/refunds"):
+            return httpx.Response(200, json={"items": []})
+        if r.method == "GET":
+            return httpx.Response(200, json={"status": "captured"})
+        return httpx.Response(200, json={"id": "rfnd_x"})
+
+    seen = fake_http(monkeypatch, handler)
+    assert await razorpay.release(app_settings(), "pay_8", 12900, receipt="PL-1") == "captured"
+    assert calls(seen)[-1] == ("POST", "/v1/payments/pay_8/refund")
+    assert json.loads(seen[-1].content)["amount"] == 12900
+
+
+async def test_releasing_when_razorpay_is_down_raises_so_the_webhook_retries(monkeypatch):
+    fake_http(monkeypatch, lambda r: httpx.Response(503))
+    with pytest.raises(ApiError) as e:
+        await razorpay.release(app_settings(), "pay_9", 12900, receipt="PL-1")
+    assert e.value.status == 502

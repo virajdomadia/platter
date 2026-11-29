@@ -1,11 +1,12 @@
 """v2 L3: the menu editor and restaurant details. A real owner's edits reach the live page; the
 public demo kitchen login edits a private sandbox copy that no customer, list, page or order can
-reach, and that starts again from the live menu on every demo sign-in."""
+reach, and that starts again from the live menu once nobody has used it for 30 minutes."""
 
 import pytest
 from httpx import AsyncClient
 from sqlalchemy import text
 
+from app.core import clock
 from tests.conftest import KORAMANGALA_5TH, item_ids, login, make_client, restaurant
 
 pytestmark = pytest.mark.db
@@ -138,7 +139,7 @@ async def test_the_demo_kitchen_edits_a_private_copy_customers_never_see(world, 
         assert not any(x["slug"].endswith("-sandbox") for x in rests)
 
 
-async def test_the_next_demo_sign_in_starts_from_the_live_menu_again(world, app):
+async def test_a_demo_sign_in_after_a_quiet_half_hour_starts_from_the_live_menu(world, app):
     async with await make_client(app) as c:
         await login(c, world, DEMO_KITCHEN)
         menu = (await c.get("/restaurant/menu")).json()
@@ -152,6 +153,7 @@ async def test_the_next_demo_sign_in_starts_from_the_live_menu_again(world, app)
             },
         )
         await c.patch("/restaurant", json={"is_open": False})
+        clock.advance(31 * 60)  # nobody has used the editor for half an hour
         assert (await c.post("/auth/demo", json={"as": "restaurant"})).status_code == 200
         menu = (await c.get("/restaurant/menu")).json()
         names = {i["name"] for cat in menu["categories"] for i in cat["items"]}
@@ -286,3 +288,16 @@ async def test_overlapping_demo_sign_ins_build_one_sandbox_menu(world, app):
     assert sandbox == live
     n = (await world.execute(text("select count(*) from restaurants where is_sandbox"))).scalar()
     assert n == 1
+
+
+async def test_a_second_demo_sign_in_never_breaks_an_open_editor(world, app):
+    """Review 2026-11-29 M2: visitor B signing in used to rebuild the sandbox under visitor A's
+    open editor, so every save of A's 404'd."""
+    async with await make_client(app) as a:
+        await login(a, world, DEMO_KITCHEN)
+        menu = (await a.get("/restaurant/menu")).json()
+        item = menu["categories"][0]["items"][0]
+        async with await make_client(app) as b:
+            assert (await b.post("/auth/demo", json={"as": "restaurant"})).status_code == 200
+        r = await a.patch(f"/restaurant/items/{item['id']}", json={"price_paise": 4200})
+        assert r.status_code == 200, r.text

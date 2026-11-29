@@ -32,6 +32,8 @@ async def subscribe(
     """Ties this browser's endpoint to the signed-in session. The same browser subscribing again
     (or as someone else) moves the endpoint: it only rings for whoever is signed in there."""
     await limits.hit(db, f"push:{limits.client_ip(request, settings)}", 20)
+    if user.is_demo:  # one shared account for every visitor: it would ring strangers' phones
+        raise ApiError(409, "demo_push_off", "Notifications are off for demo accounts")
     if not push_service.allowed_endpoint(body.endpoint):
         raise ApiError(422, "validation", "That isn't a browser push service address")
     session_id = auth.hash_token(request.cookies.get(auth.COOKIE, ""))

@@ -3,7 +3,8 @@
 `create_order` makes the Razorpay order for a `pending_payment` order; the browser opens the
 modal; `POST /orders/{id}/verify` checks the payment signature (HMAC-SHA256 of
 `order_id|payment_id` with the key secret) and the webhook checks `X-Razorpay-Signature` (HMAC of
-the raw body with the webhook secret). Both end in the same idempotent `orders.mark_paid`.
+the raw body with the webhook secret). Both end in the same `orders.take_payment`, which captures
+only the order's own payment and never keeps any other.
 """
 
 import hashlib
@@ -67,9 +68,10 @@ def _refused(what: str, payment_id: str, r: httpx.Response) -> None:
 
 
 async def capture(settings: Settings, payment_id: str, amount_paise: int) -> None:
-    """Collect an authorized payment for the exact amount. The account doesn't auto-capture, and
-    an uncaptured payment can't be refunded (Razorpay voids it after a few days). A payment that
-    is already captured counts as done, so a verify + webhook race is harmless."""
+    """Collect an authorized payment for the exact amount (an uncaptured payment can't be
+    refunded; Razorpay voids it after a few days). Only `orders.take_payment` calls this, after it
+    has decided the payment is the order's. A payment that is already captured counts as done, so
+    a verify + webhook race (or an account with auto-capture on) is harmless."""
     auth = _auth(settings)
     try:
         async with httpx.AsyncClient(timeout=10) as client:
@@ -80,21 +82,59 @@ async def capture(settings: Settings, payment_id: str, amount_paise: int) -> Non
             )
             if r.is_success:
                 return
-            _refused("capture", payment_id, r)
             got = await client.get(f"{API}/payments/{payment_id}", auth=auth)
         if got.is_success and got.json().get("status") == "captured":
+            log.info("razorpay payment %s was already captured", payment_id)
             return
+        _refused("capture", payment_id, r)
     except (httpx.HTTPError, ValueError) as exc:
         log.warning("razorpay capture for %s failed: %s", payment_id, type(exc).__name__)
     raise ApiError(502, "capture_failed", "We couldn't collect that payment, please try again")
 
 
-async def refund(settings: Settings, payment_id: str, amount_paise: int, *, receipt: str) -> str:
-    """A full refund of a captured payment; returns Razorpay's refund id. Razorpay refuses to
-    refund more than was captured, so a repeat of a full refund can't pay out twice."""
+async def release(settings: Settings, payment_id: str, amount_paise: int, *, receipt: str) -> str:
+    """A payment the order doesn't need (a second attempt, or one for an order that is already
+    paid, cancelled or expired) is never kept. Still `authorized`: left alone, so Razorpay voids it
+    and the bank releases the hold. Already `captured` (auto-capture): refunded in full now.
+    Returns the payment's status as found; raises 502 if Razorpay can't say (a webhook retries)."""
     auth = _auth(settings)
     try:
         async with httpx.AsyncClient(timeout=10) as client:
+            got = await client.get(f"{API}/payments/{payment_id}", auth=auth)
+        got.raise_for_status()
+        status = str(got.json().get("status", ""))
+    except (httpx.HTTPError, ValueError) as exc:
+        raise ApiError(502, "payments_down", "Razorpay didn't answer, please try again") from exc
+    log.warning("payment %s isn't this order's (%s): not keeping it", payment_id, status)
+    if status == "captured":
+        await refund(settings, payment_id, amount_paise, receipt=receipt)
+    return status
+
+
+async def _existing_refund(
+    client: httpx.AsyncClient, auth: tuple[str, str], payment_id: str, amount_paise: int
+) -> str | None:
+    """A full refund Razorpay already has for this payment (not a failed one), or None."""
+    got = await client.get(f"{API}/payments/{payment_id}/refunds", auth=auth)
+    got.raise_for_status()
+    for item in got.json().get("items", []):
+        if item.get("amount") == amount_paise and item.get("status") != "failed":
+            return str(item["id"])
+    return None
+
+
+async def refund(settings: Settings, payment_id: str, amount_paise: int, *, receipt: str) -> str:
+    """A full refund of a captured payment; returns Razorpay's refund id. Asks Razorpay first
+    whether the refund already exists (a process that died after Razorpay took it, then a retry),
+    so a retry records the refund that happened instead of a refusal. Razorpay refuses to refund
+    more than was captured, the last backstop against paying out twice."""
+    auth = _auth(settings)
+    try:
+        async with httpx.AsyncClient(timeout=10) as client:
+            done = await _existing_refund(client, auth, payment_id, amount_paise)
+            if done is not None:
+                log.info("razorpay already refunded %s (%s)", payment_id, done)
+                return done
             r = await client.post(
                 f"{API}/payments/{payment_id}/refund",
                 auth=auth,

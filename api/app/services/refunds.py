@@ -4,16 +4,19 @@
 arrived after it expired, or an admin's refund): it inserts the one `refunds` row per order
 (unique), so a retry or a race can't create a second. Razorpay is called only after that commit,
 by `send()`, which first claims the row with a conditional update; a claim that loses does
-nothing. Razorpay itself refuses a second full refund of the same payment, a last backstop if a
-process dies between Razorpay's answer and our write (the row then stays `sending` and an admin
-retry re-sends it once it is 5 minutes old).
+nothing. If a process dies between Razorpay's answer and our write, the row stays `sending`;
+once it is 5 minutes old a retry claims it again, and `razorpay.refund` first asks Razorpay whether
+that refund already exists, so the row becomes `processed` instead of a false `failed`. Retries:
+an admin's button, and the customer opening the order (any row 5 minutes stale), so a refund cut
+off after its commit isn't left `pending` with nobody looking. The ledger's `refund` entry for a
+delivered order is written when the refund is `processed`, never for one that didn't happen.
 """
 
 import datetime as dt
 import logging
 import uuid
 
-from sqlalchemy import or_, select, update
+from sqlalchemy import or_, select, true, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -50,8 +53,6 @@ async def request(db: AsyncSession, order: Order, reason: str) -> Refund | None:
         )
         .on_conflict_do_nothing(index_elements=["order_id"])
     )
-    if order.status == OrderStatus.delivered:
-        await ledger.on_refunded(db, order, order.total_paise)
     return (
         await db.execute(
             select(Refund)
@@ -61,17 +62,23 @@ async def request(db: AsyncSession, order: Order, reason: str) -> Refund | None:
     ).scalar_one()
 
 
-async def send(db: AsyncSession, settings: Settings, order_id: uuid.UUID) -> Refund | None:
+async def send(
+    db: AsyncSession, settings: Settings, order_id: uuid.UUID, *, stale_only: bool = False
+) -> Refund | None:
     """After the request's commit: claim the row, call Razorpay, record the answer. Never raises
-    (the order action has already happened); a failure stays `failed` for an admin retry."""
+    (the order action has already happened); a failure stays `failed` for a retry. `stale_only`:
+    the background retry, which leaves alone anything touched in the last 5 minutes."""
     now = clock.now()
+    retry = Refund.status.in_(("pending", "failed"))
+    if stale_only:
+        retry = Refund.status.in_(("pending", "failed", "sending"))
     claimed = (
         await db.execute(
             update(Refund)
             .where(
                 Refund.order_id == order_id,
                 or_(
-                    Refund.status.in_(("pending", "failed")),
+                    retry & (Refund.updated_at < now - STUCK if stale_only else true()),
                     (Refund.status == "sending") & (Refund.updated_at < now - STUCK),
                 ),
             )
@@ -98,5 +105,19 @@ async def send(db: AsyncSession, settings: Settings, order_id: uuid.UUID) -> Ref
         .where(Refund.id == claimed.id)
         .values(status=status, razorpay_refund_id=rid, updated_at=clock.now())
     )
+    if status == "processed" and order.status == OrderStatus.delivered:
+        await ledger.on_refunded(db, order, claimed.amount_paise)  # once: unique per order + kind
     await db.commit()
     return await db.get(Refund, claimed.id, populate_existing=True)
+
+
+async def failed(db: AsyncSession, razorpay_refund_id: str) -> None:
+    """Razorpay's `refund.failed` webhook: a refund it took and then couldn't complete goes back
+    to `failed`, so the next retry sends a new one. The caller commits.
+    shortcut: a delivered order's ledger `refund` entry stays meanwhile (the retry reuses it)."""
+    if razorpay_refund_id:
+        await db.execute(
+            update(Refund)
+            .where(Refund.razorpay_refund_id == razorpay_refund_id)
+            .values(status="failed", razorpay_refund_id=None, updated_at=clock.now())
+        )

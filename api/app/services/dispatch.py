@@ -3,7 +3,10 @@
 `offer` runs inside the accept transaction: one KNN (`loc <-> restaurant`) over the GIST index,
 `for update of r skip locked`, so two concurrent accepts never offer the same rider. The rider has
 30 s to accept; decline or timeout → the next nearest, up to 5 riders, then the order waits and
-the admin sees it flagged. Sims accept on their own 3–8 s after the offer (lazily, in the tick).
+the admin sees it flagged. Only offers from the last 5 minutes count, so a waiting order is offered
+again (the same riders too) once they age out: a paid order never waits forever for an admin who
+can't reach it (every admin login is the demo). Sims accept on their own 3–8 s after the offer
+(lazily, in the tick).
 Every offer state change is one conditional `update … where state = 'sent'` taken after the order
 row lock, so an accept racing the expiry has one winner and only the winner runs side effects.
 No rider free → the order waits with `rider_id null` ("Finding a rider"); the tick offers it again.
@@ -16,6 +19,7 @@ import datetime as dt
 import uuid
 
 from sqlalchemy import func, select, text, true, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -41,6 +45,7 @@ TRAIL_DAYS = 7
 WAITING = (OrderStatus.accepted, OrderStatus.preparing, OrderStatus.ready)
 OFFER_S = 30
 MAX_OFFERS = 5
+OFFER_WINDOW = dt.timedelta(minutes=5)  # five offers per window, then a fresh round
 SIM_ACCEPT_MIN_S, SIM_ACCEPT_MAX_S = 3, 8
 OFFER_KINDS = ("offer_sent", "offer_accepted", "offer_declined", "offer_expired")
 
@@ -79,7 +84,8 @@ async def nearest_available_rider(db: AsyncSession, order: Order) -> Rider | Non
                 where r.status = 'available'
                   and (r.is_sim or (:demo and p.recorded_at > :fresh))
                   and not exists (select 1 from offers f where f.rider_id = r.id
-                                  and (f.order_id = :order or f.state = 'sent'))
+                                  and ((f.order_id = :order and f.created_at > :round)
+                                       or f.state = 'sent'))
                 order by p.loc <-> (select loc from restaurants where id = :restaurant)
                 limit 1
                 for update of r skip locked
@@ -90,6 +96,7 @@ async def nearest_available_rider(db: AsyncSession, order: Order) -> Rider | Non
                 "order": order.id,
                 "demo": order.is_demo,
                 "fresh": clock.now() - LIVE_FIX,
+                "round": clock.now() - OFFER_WINDOW,
             },
         )
     ).scalar_one_or_none()
@@ -196,36 +203,47 @@ def sim_accepts_at(f: Offer) -> dt.datetime:
     return f.created_at + dt.timedelta(seconds=SIM_ACCEPT_MIN_S + f.id.int % spread)
 
 
-async def offer(db: AsyncSession, order: Order, at: dt.datetime | None = None) -> Offer | None:
+async def offer(
+    db: AsyncSession, order: Order, at: dt.datetime | None = None, rider: Rider | None = None
+) -> Offer | None:
     """Inside the caller's transaction with `order` locked: offer it to the nearest free rider who
-    hasn't been asked yet, unless an offer is already out or five riders have said no."""
+    hasn't been asked this round, unless an offer is already out or five riders have said no
+    in the last 5 minutes (`OFFER_WINDOW`). `rider`: this one instead (the demo's sample offer)."""
     if order.rider_id is not None or order.status not in WAITING:
         return None
     sent, tried = (
         await db.execute(
-            select(func.count().filter(Offer.state == "sent"), func.count()).where(
-                Offer.order_id == order.id
-            )
+            select(
+                func.count().filter(Offer.state == "sent"),
+                func.count().filter(Offer.created_at > clock.now() - OFFER_WINDOW),
+            ).where(Offer.order_id == order.id)
         )
     ).one()
     if sent or tried >= MAX_OFFERS:
         return None
-    rider = await nearest_available_rider(db, order)
+    rider = rider or await nearest_available_rider(db, order)
     if rider is None:
         return None
     now = at or clock.now()
-    f = Offer(
-        id=uuid.uuid4(),
-        order_id=order.id,
-        rider_id=rider.id,
-        state="sent",
-        created_at=now,
-        expires_at=now + dt.timedelta(seconds=OFFER_S),
+    fresh = {
+        "id": uuid.uuid4(),
+        "state": "sent",
+        "created_at": now,
+        "expires_at": now + dt.timedelta(seconds=OFFER_S),
+        "closed_at": None,
+    }
+    # One row per (order, rider) (0003): a new round re-opens a rider's old row as a new offer.
+    # Its earlier answer stays in the event log.
+    upsert = (
+        pg_insert(Offer)
+        .values(order_id=order.id, rider_id=rider.id, **fresh)
+        .on_conflict_do_update(index_elements=["order_id", "rider_id"], set_=fresh)
+        .returning(Offer)
+        .execution_options(populate_existing=True)
     )
     try:
         async with db.begin_nested():  # a rider holds one open offer, an order one (0003 indexes)
-            db.add(f)
-            await db.flush()
+            f = (await db.execute(upsert)).scalar_one()
     except IntegrityError:
         return None  # a concurrent offer took this rider between our read and our lock
     await events.append(
@@ -460,8 +478,12 @@ async def prune(db: AsyncSession, days: int = TRAIL_DAYS) -> int:
 
 
 def waiting_for_offer():  # type: ignore[no-untyped-def]
-    """Orders with no rider, no offer out, and fewer than five riders asked."""
-    asked = select(func.count()).where(Offer.order_id == Order.id).scalar_subquery()
+    """Orders with no rider, no offer out, and fewer than five riders asked this round."""
+    asked = (
+        select(func.count())
+        .where(Offer.order_id == Order.id, Offer.created_at > clock.now() - OFFER_WINDOW)
+        .scalar_subquery()
+    )
     out = select(Offer.id).where(Offer.order_id == Order.id, Offer.state == "sent").exists()
     return (
         select(Order)

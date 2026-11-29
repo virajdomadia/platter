@@ -67,6 +67,7 @@ class Me(BaseModel):
     name: str
     email: str
     role: RoleT
+    is_demo: bool = False  # a shared public demo account (no push, sandboxed menu)
     restaurant: MeRestaurant | None = None
     rider: MeRider | None = None
 

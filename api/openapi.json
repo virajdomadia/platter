@@ -1148,6 +1148,11 @@
       "title": "Id",
       "type": "string"
      },
+     "is_demo": {
+      "default": false,
+      "title": "Is Demo",
+      "type": "boolean"
+     },
      "name": {
       "title": "Name",
       "type": "string"
@@ -5551,6 +5556,28 @@
     ]
    }
   },
+  "/rider/demo-offer": {
+   "post": {
+    "description": "Demo phone only: ring a sample offer now (real dispatch needs a live GPS fix, which a\ndesktop browser often can't give). 409 while on a job, offline, or with an offer showing.",
+    "operationId": "demo_offer_rider_demo_offer_post",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/RiderMe"
+        }
+       }
+      },
+      "description": "Successful Response"
+     }
+    },
+    "summary": "Demo Offer",
+    "tags": [
+     "rider"
+    ]
+   }
+  },
   "/rider/earnings": {
    "get": {
     "description": "\u20b930 + \u20b98 per km for every drop, and what has been paid out.",
@@ -5880,7 +5907,7 @@
   },
   "/webhooks/razorpay": {
    "post": {
-    "description": "`payment.captured` \u2192 the same idempotent `mark_paid` as verify; event ids are deduped, so\na replay is a no-op. `payment.failed` changes nothing (the order expires at 15 min).",
+    "description": "`payment.authorized` / `payment.captured` \u2192 the same `orders.take_payment` as verify (it\ncaptures only the order's own payment, and never keeps any other); `refund.failed` \u2192 the row\ngoes back to `failed` for a retry. Event ids are deduped, so a replay is a no-op, and an event\nabout a payment already settled answers 200 (Razorpay retries anything else and can disable the\nhook). `payment.failed` changes nothing (the order expires at 15 min).",
     "operationId": "razorpay_webhook_webhooks_razorpay_post",
     "responses": {
      "200": {
