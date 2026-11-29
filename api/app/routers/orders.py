@@ -151,6 +151,7 @@ async def verify(
         settings, order.razorpay_order_id, body.razorpay_payment_id, body.razorpay_signature
     ):
         raise ApiError(400, "bad_signature", "We couldn't confirm that payment")
+    await razorpay.capture(settings, body.razorpay_payment_id, order.total_paise)
     order = await orders.mark_paid(db, order.id, body.razorpay_payment_id) or order
     await db.commit()
     if order.status == OrderStatus.expired:

@@ -36,8 +36,9 @@ async def razorpay_webhook(
     db: AsyncSession = Depends(get_session),
     settings: Settings = Depends(current_settings),
 ) -> dict[str, str]:
-    """`payment.captured` → the same idempotent `mark_paid` as verify; event ids are deduped, so
-    a replay is a no-op. `payment.failed` changes nothing (the order expires at 15 min)."""
+    """`payment.authorized` (captured here: the account doesn't auto-capture) or
+    `payment.captured` → the same idempotent `mark_paid` as verify; event ids are deduped, so a
+    replay is a no-op. `payment.failed` changes nothing (the order expires at 15 min)."""
     if settings.razorpay_webhook_secret is None:
         raise ApiError(503, "payments_off", "Webhook not configured")
     body = await request.body()
@@ -56,15 +57,17 @@ async def razorpay_webhook(
         except IntegrityError:
             await db.rollback()
             return {"status": "duplicate"}
-    if kind == "payment.captured":
+    if kind in ("payment.authorized", "payment.captured"):
         payment = data.get("payload", {}).get("payment", {}).get("entity", {})
         rp_order = payment.get("order_id")
         order = (
             await db.execute(select(Order).where(Order.razorpay_order_id == rp_order))
         ).scalar_one_or_none()
         if order is None or payment.get("amount") not in (None, order.total_paise):
-            log.warning("captured payment %s matches no order total", payment.get("id"))
+            log.warning("payment %s matches no order total", payment.get("id"))
         else:
+            if kind == "payment.authorized":
+                await razorpay.capture(settings, payment.get("id", ""), order.total_paise)
             paid = await orders.mark_paid(db, order.id, payment.get("id", ""))
             await db.commit()
             if paid is not None and paid.status == OrderStatus.expired:
