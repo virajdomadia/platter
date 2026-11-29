@@ -353,3 +353,61 @@ async def test_a_rider_never_holds_two_open_offers(world, factory):
     await asyncio.gather(accept(a.id), accept(b.id))
     sent = select(func.count()).select_from(Offer).where(Offer.state == "sent")
     assert (await db.execute(sent)).scalar_one() == 1
+
+
+async def test_an_order_out_of_offers_is_offered_again_once_they_age_out(world):
+    """Review 2026-11-29 M4: five riders said no, so the order waits; it must not wait forever
+    (a real order has no admin who can reassign it). After the window, a new round starts."""
+    db = world
+    order = await accept_at_kitchen(db, "dosa-camp")
+    for _ in range(dispatch.MAX_OFFERS + 1):
+        await db.execute(text("update offers set created_at = created_at + interval '1 hour'"))
+        await db.commit()
+        clock.advance(dispatch.OFFER_S)
+        await sim.advance(db, order_ids=[order.id])
+        await db.commit()
+    assert len(await offers_of(db, order.id)) == dispatch.MAX_OFFERS
+    # the five offers are now old: they were made more than one window ago
+    old = clock.now() - dispatch.OFFER_WINDOW - dt.timedelta(minutes=1)
+    await db.execute(text("update offers set created_at = :t"), {"t": old})
+    await db.commit()
+    await sim.advance(db, order_ids=[order.id])
+    await db.commit()
+    offs = await offers_of(db, order.id)
+    assert sum(f.state == "sent" for f in offs) == 1  # a fresh round (a rider's row re-opened)
+    sent_events = await db.execute(
+        select(func.count()).where(OrderEvent.order_id == order.id, OrderEvent.kind == "offer_sent")
+    )
+    assert sent_events.scalar_one() == dispatch.MAX_OFFERS + 1
+
+
+async def test_the_demo_phone_can_ask_for_a_sample_offer_without_gps(world, app):
+    """Review 2026-11-29 UI H2: a desktop browser often can't share GPS, so real dispatch never
+    rings the demo phone. A sample offer rings it now; it then plays out like any other."""
+    db = world
+    rider = await demo_rider(db)
+    rider.status = "available"  # type: ignore[assignment]
+    await db.commit()
+    async with await make_client(app) as phone:
+        await login(phone, db, "rider@platter.demo")
+        r = await phone.post("/rider/demo-offer")
+        assert r.status_code == 200, r.text
+        offer = r.json()["offer"]
+        assert offer is not None and offer["expires_in_s"] == dispatch.OFFER_S
+        again = await phone.post("/rider/demo-offer")  # one ring at a time
+        assert again.json()["offer"]["id"] == offer["id"]
+        r = await phone.post(f"/rider/offers/{offer['id']}/accept")
+        assert r.status_code == 200 and r.json()["status"] in ("accepted", "preparing")
+        r = await phone.post("/rider/demo-offer")
+        assert r.status_code == 409 and r.json()["error"]["code"] == "rider_busy"
+    order = await db.get(Order, offer["job"]["order_id"])
+    assert order is not None and order.is_demo
+
+
+async def test_only_the_demo_phone_has_sample_offers(world, app):
+    db = world
+    await db.execute(text("update users set is_demo = false where email = 'rider@platter.demo'"))
+    await db.commit()
+    async with await make_client(app) as phone:
+        await login(phone, db, "rider@platter.demo")
+        assert (await phone.post("/rider/demo-offer")).status_code == 404

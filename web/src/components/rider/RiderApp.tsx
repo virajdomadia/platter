@@ -1,6 +1,6 @@
 "use client";
 
-// S8 — the rider's phone (R7). A dark map tile with the current leg, the job tile (pickup → drop),
+// S8, the rider's phone (R7). A dark map tile with the current leg, the job tile (pickup → drop),
 // the "Share my location" switch that drives the GPS uplink, and two huge buttons. Everything
 // refreshes from /rider/me whenever the rider stream says something changed.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -12,6 +12,7 @@ import { etaLabel, inr, km } from "@/lib/format";
 import { AREA_CENTRE, haversine, type LatLng } from "@/lib/geo";
 import { useGeoUplink, useShareToggle, type Uplink } from "@/lib/geoUplink";
 import { useEventStream } from "@/lib/stream";
+import { useMe } from "@/lib/session";
 import { toast } from "@/lib/toast";
 import "./rider.css";
 
@@ -123,7 +124,7 @@ export function RiderApp() {
         <>
           {!job && me.offer && <OfferCard key={me.offer.id} offer={me.offer} onAnswered={setMe} reload={load} />}
           <MapTile job={job ?? me.offer?.job ?? null} uplink={uplink} />
-          {job ? <JobTile job={job} /> : <IdleTiles me={me} offered={!!me.offer} />}
+          {job ? <JobTile job={job} /> : <IdleTiles me={me} offered={!!me.offer} onChange={setMe} />}
           <OnlineTile me={me} onChange={setMe} />
           {me.rider.status !== "offline" && (
             <PushOptIn className="rd-wide lemon">Get job offers as notifications while this app is in the background.</PushOptIn>
@@ -261,18 +262,42 @@ function ItemList({ job }: { job: Job }) {
   );
 }
 
-function IdleTiles({ me, offered }: { me: RiderMe; offered: boolean }) {
+function IdleTiles({ me, offered, onChange }: { me: RiderMe; offered: boolean; onChange: (m: RiderMe) => void }) {
+  const demo = useMe()?.is_demo ?? false;
+  const [asking, setAsking] = useState(false);
+  const offline = me.rider.status === "offline";
+  // Real dispatch only rings a phone with a live GPS fix, which a desktop browser often can't give.
+  const sample = async () => {
+    setAsking(true);
+    try {
+      onChange(await api<RiderMe>("/rider/demo-offer", { method: "POST" }));
+    } catch (err) {
+      toast("Couldn't send a sample offer", errorMessage(err));
+    } finally {
+      setAsking(false);
+    }
+  };
   return (
     <>
       {!offered && (
         <section className="tile lav rd-wide rd-job spring">
-          <small>{me.rider.status === "offline" ? "Off duty" : "Waiting for work"}</small>
-          <b>{me.rider.status === "offline" ? "You're offline" : "No job right now"}</b>
+          <small>{offline ? "Off duty" : "Waiting for work"}</small>
+          <b>{offline ? "You're offline" : "No job right now"}</b>
           <p>
-            {me.rider.status === "offline"
+            {offline
               ? "Switch Taking jobs on when you're ready to ride."
-              : "Offers arrive when a kitchen near you accepts an order. Keep sharing your location so dispatch can find you."}
+              : "Offers arrive when a kitchen near you accepts an order, and dispatch only finds riders sharing their location (below)."}
           </p>
+          {demo && !offline && (
+            <>
+              <p className="muted" style={{ marginTop: 6 }}>
+                No GPS on this device? See the 30-second offer now: the demo sends you a real order from a kitchen nearby.
+              </p>
+              <button type="button" className="btn rd-touch" style={{ marginTop: 10 }} disabled={asking} onClick={() => void sample()}>
+                {asking ? "Sending…" : "Send me a sample offer"}
+              </button>
+            </>
+          )}
         </section>
       )}
       <section className="tile mint rd-stat spring">
@@ -414,7 +439,7 @@ function OnlineTile({ me, onChange }: { me: RiderMe; onChange: (m: RiderMe) => v
         {status === "busy"
           ? "On a job. Finish it to go offline."
           : online
-            ? "Online. Offers from nearby kitchens appear here for 30 seconds."
+            ? "Online. Offers from nearby kitchens appear here for 30 seconds, while you share your location."
             : "Offline. No offers until you switch this back on."}
       </p>
     </section>

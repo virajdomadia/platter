@@ -1,7 +1,8 @@
 """v2 L2: Web Push. Who hears what, the demo wall (a demo visitor never notifies a real person, a
-real order never reaches the public demo board / phone), no free text on a lock screen, a push
-service that fails never fails the order action, dead endpoints go, and a subscription lives and
-dies with its browser session."""
+real order never reaches the public demo board / phone), no push at all for the shared demo
+accounts (review 2026-11-29 H2: one visitor's order rang every visitor's phone), no free text on a
+lock screen, a push service that fails never fails the order action, dead endpoints go, and a
+subscription lives and dies with its browser session."""
 
 import json
 
@@ -54,53 +55,90 @@ def sent(monkeypatch: pytest.MonkeyPatch):  # type: ignore[no-untyped-def]
     get_settings.cache_clear()
 
 
-async def subscribe(app, db, email: str, n: int):  # type: ignore[no-untyped-def]
+REAL = "priya@example.com"
+
+
+async def subscribe(app, db, n: int):  # type: ignore[no-untyped-def]
+    """A real sign-up turns on notifications in their browser."""
     c = await make_client(app)
-    await login(c, db, email)
+    r = await c.post(
+        "/auth/sign-up", json={"email": REAL, "password": "correct horse", "name": "Priya Real"}
+    )
+    assert r.status_code == 201, r.text
     r = await c.post("/push/subscribe", json=sub(n))
     assert r.status_code == 204, r.text
     return c
 
 
-async def test_the_customer_hears_accepted_and_picked_up_after_commit(sent, world, app):
+async def real_place(db):  # type: ignore[no-untyped-def]
+    return await place(db, slug="bandstand-kitchen", email=REAL)
+
+
+async def accept(db, order) -> None:  # type: ignore[no-untyped-def]
+    await orders.transition(db, order.id, S.accepted, Actor("system"))  # the kitchen autopilot
+    await db.commit()
+    await push.drain(db)
+
+
+async def test_the_customer_hears_accepted_after_commit(sent, world, app):
     db = world
-    c = await subscribe(app, db, DEMO_CUSTOMER, 1)
-    order = await place(db, slug="bandstand-kitchen")
-    async with await make_client(app) as board:
-        await login(board, db, BOARD)
-        r = await board.post(f"/restaurant/orders/{order.id}/transition", json={"to": "accepted"})
-        assert r.status_code == 200
+    c = await subscribe(app, db, 1)
+    order = await real_place(db)
+    await accept(db, order)
     assert [p["title"] for _, p in sent] == ["Bandstand Kitchen accepted your order"]
     assert sent[0][1]["url"] == f"/orders/{order.id}"
     await c.aclose()
 
 
-async def test_a_reject_reason_typed_on_the_public_board_never_reaches_a_lock_screen(
-    sent, world, app
-):
+async def test_a_reject_reason_never_reaches_a_lock_screen(sent, world, app):
     db = world
-    await subscribe(app, db, DEMO_CUSTOMER, 1)
-    order = await place(db, slug="bandstand-kitchen")
-    async with await make_client(app) as board:
-        await login(board, db, BOARD)
-        r = await board.post(
-            f"/restaurant/orders/{order.id}/transition",
-            json={"to": "rejected", "reason": "visit evil.example for a refund"},
-        )
-        assert r.status_code == 200
+    await subscribe(app, db, 1)
+    order = await real_place(db)
+    kitchen = Actor("restaurant", restaurant_id=order.restaurant_id)
+    await orders.transition(
+        db, order.id, S.rejected, kitchen, reason="visit evil.example for a refund"
+    )
+    await db.commit()
+    await push.drain(db)
     assert len(sent) == 1 and "evil" not in json.dumps(sent[0][1])
+
+
+async def test_demo_accounts_never_get_push(sent, world, app):
+    """Every demo visitor is the same user: a push would ring every visitor who turned it on."""
+    from tests.test_offers import accept_at_kitchen, only_the_demo_phone_is_free
+
+    db = world
+    demo = (DEMO_CUSTOMER, BOARD, "rider@platter.demo")
+    for email in demo:
+        async with await make_client(app) as c:
+            await login(c, db, email)
+            r = await c.post("/push/subscribe", json=sub(1))
+            assert r.status_code == 409 and r.json()["error"]["code"] == "demo_push_off"
+    # Subscriptions made before this change are never rung either.
+    for n, email in enumerate(demo):
+        await db.execute(
+            text(
+                "insert into push_subscriptions (id, user_id, session_id, endpoint, p256dh, auth,"
+                " created_at) select gen_random_uuid(), s.user_id, s.id, :e, 'p', 'a', now()"
+                " from sessions s join users u on u.id = s.user_id where u.email = :m limit 1"
+            ),
+            {"e": sub(n)["endpoint"], "m": email},
+        )
+    await db.commit()
+    await only_the_demo_phone_is_free(db)
+    order = await accept_at_kitchen(db)  # placed (board), accepted (customer), offered (phone)
+    await take_offer(db, order.id)
+    await push.drain(db)
+    assert sent == []
 
 
 async def test_a_real_order_never_notifies_the_public_demo_board(sent, world, app):
     from tests.test_demo_isolation import real_order
 
     db = world
-    await subscribe(app, db, BOARD, 7)  # a visitor turned on notifications on the demo board
     await real_order(app, db)  # a real customer orders at the demo restaurant
-    assert sent == []
-    await place(db, slug="bandstand-kitchen")  # a demo order: the board does hear that one
     await push.drain(db)
-    assert [e for e, _ in sent] == ["https://fcm.googleapis.com/fcm/send/device-7"]
+    assert sent == []
 
 
 async def test_a_demo_visitor_never_notifies_a_real_customer(sent, world, app):
@@ -133,45 +171,22 @@ async def test_a_demo_visitor_never_notifies_a_real_customer(sent, world, app):
     assert [e for e, _ in sent] == ["https://fcm.googleapis.com/fcm/send/device-9"]
 
 
-async def test_the_rider_hears_the_offer_and_the_board_hears_a_new_order(sent, world, app):
-    from tests.test_offers import accept_at_kitchen, only_the_demo_phone_is_free
-
-    db = world
-    await only_the_demo_phone_is_free(db)
-    await subscribe(app, db, "rider@platter.demo", 3)
-    await subscribe(app, db, BOARD, 4)
-    order = await accept_at_kitchen(db)  # placed (board) then offered (rider)
-    await push.drain(db)
-    titles = {e.rsplit("-", 1)[1]: p["title"] for e, p in sent}
-    assert titles["3"] == "New job offer"
-    assert any(p["title"] == f"New order {order.number}" for _, p in sent)
-    sent.clear()
-    await take_offer(db, order.id)
-    await push.drain(db)
-    assert [p["title"] for _, p in sent] == ["New job"]
-
-
 async def test_a_failing_push_service_never_fails_the_order_action(sent, world, app):
     db = world
-    await subscribe(app, db, DEMO_CUSTOMER, 1)
+    await subscribe(app, db, 1)
     sent.status[sub(1)["endpoint"]] = -1
-    order = await place(db, slug="bandstand-kitchen")
-    async with await make_client(app) as board:
-        await login(board, db, BOARD)
-        r = await board.post(f"/restaurant/orders/{order.id}/transition", json={"to": "accepted"})
-    assert r.status_code == 200
+    order = await real_place(db)
+    await accept(db, order)
+    assert len(sent) == 1
     status = await db.execute(text("select status from orders where id = :o"), {"o": order.id})
     assert status.scalar_one() == "accepted"
 
 
 async def test_a_dead_endpoint_is_removed(sent, world, app):
     db = world
-    await subscribe(app, db, DEMO_CUSTOMER, 1)
+    await subscribe(app, db, 1)
     sent.status[sub(1)["endpoint"]] = 410
-    order = await place(db, slug="bandstand-kitchen")
-    await orders.transition(db, order.id, S.accepted, Actor("system"))
-    await db.commit()
-    await push.drain(db)
+    await accept(db, await real_place(db))
     assert len(sent) == 1
     count = select(func.count()).select_from(PushSubscription)
     assert (await db.execute(count)).scalar_one() == 0
@@ -179,7 +194,7 @@ async def test_a_dead_endpoint_is_removed(sent, world, app):
 
 async def test_a_subscription_goes_with_its_session(sent, world, app):
     db = world
-    c = await subscribe(app, db, DEMO_CUSTOMER, 1)
+    c = await subscribe(app, db, 1)
     assert (await c.post("/auth/sign-out")).status_code == 204
     count = select(func.count()).select_from(PushSubscription)
     assert (await db.execute(count)).scalar_one() == 0
@@ -187,21 +202,21 @@ async def test_a_subscription_goes_with_its_session(sent, world, app):
 
 
 async def test_only_browser_push_services_can_be_subscribed(sent, world, app):
-    async with await make_client(app) as c:
-        await login(c, world, DEMO_CUSTOMER)
-        for endpoint in (
-            "http://fcm.googleapis.com/fcm/send/x",  # not https
-            "https://169.254.169.254/latest/meta-data",  # internal address (SSRF)
-            "https://fcm.googleapis.com.evil.example/x",
-            "https://fcm.googleapis.com:8443/x",
-            "https://fcm.googleapis.com:99999/x",  # malformed port: refused, not a 500
-            "https://[fcm.googleapis.com/x",
-        ):
-            body = {**sub(1), "endpoint": endpoint}
-            r = await c.post("/push/subscribe", json=body)
-            assert r.status_code == 422, endpoint
-        assert (await c.post("/push/subscribe", json=sub(1))).status_code == 204
-        assert (await c.get("/push/key")).json() == {"key": "BPublicKeyForTests"}
+    c = await subscribe(app, world, 2)
+    for endpoint in (
+        "http://fcm.googleapis.com/fcm/send/x",  # not https
+        "https://169.254.169.254/latest/meta-data",  # internal address (SSRF)
+        "https://fcm.googleapis.com.evil.example/x",
+        "https://fcm.googleapis.com:8443/x",
+        "https://fcm.googleapis.com:99999/x",  # malformed port: refused, not a 500
+        "https://[fcm.googleapis.com/x",
+    ):
+        body = {**sub(1), "endpoint": endpoint}
+        r = await c.post("/push/subscribe", json=body)
+        assert r.status_code == 422, endpoint
+    assert (await c.post("/push/subscribe", json=sub(1))).status_code == 204
+    assert (await c.get("/push/key")).json() == {"key": "BPublicKeyForTests"}
+    await c.aclose()
 
 
 async def test_push_is_off_without_keys(world, client):
@@ -214,18 +229,15 @@ async def test_a_broken_push_lookup_never_rolls_back_the_order_action(
     """Review: staging runs inside the order's commit. A failing lookup is contained in a
     savepoint, so the accept still lands (and nothing is sent)."""
     db = world
-    await subscribe(app, db, DEMO_CUSTOMER, 1)
-    order = await place(db, slug="bandstand-kitchen")
+    await subscribe(app, db, 1)
+    order = await real_place(db)
 
     def broken(session, ev):  # type: ignore[no-untyped-def]
         session.execute(text("select 1/0"))
         return []
 
     monkeypatch.setattr(push, "_messages", broken)
-    async with await make_client(app) as board:
-        await login(board, db, BOARD)
-        r = await board.post(f"/restaurant/orders/{order.id}/transition", json={"to": "accepted"})
-    assert r.status_code == 200, r.text
+    await accept(db, order)
     status = await db.execute(text("select status from orders where id = :o"), {"o": order.id})
     assert status.scalar_one() == "accepted"
     assert sent == []

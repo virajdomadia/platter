@@ -6,12 +6,14 @@
 * **The wall** — a message goes only to a user on the order's own side of the demo partition
   (`users.is_demo = orders.is_demo`): a demo visitor's tap can never notify a real person, and a
   real order never notifies the public demo board or phone.
+* **No push for demo accounts** — every demo visitor signs in as the same shared user, so a push
+  to "the demo customer" (or board, or phone) would ring every visitor who ever turned it on. The
+  subscribe endpoint refuses demo users and recipients are real users only.
 * **After commit, never in the way** — `stage()` runs inside the commit hook (`events.py`) and
   only reads; `after_commit` marks the batch ready; `drain()` sends it once the order action is
   committed. Every failure is logged and swallowed: push can't fail or roll back an order action.
 * **Subscriptions belong to a browser session** (`push_subscriptions.session_id`): signing out or
-  the session expiring (a day for demo logins) drops it, so a shared demo account doesn't keep
-  ringing yesterday's visitor. A dead endpoint (404 / 410) is deleted.
+  the session expiring drops it. A dead endpoint (404 / 410) is deleted.
 """
 
 import asyncio
@@ -32,7 +34,7 @@ log = logging.getLogger(__name__)
 
 STAGED, READY = "push_staged", "push_ready"
 SEND_TIMEOUT_S = 4.0
-MAX_PER_USER = 10  # a shared demo account collects visitors' browsers: ring only the newest few
+MAX_PER_USER = 10  # one person's browsers and devices
 MAX_BATCH = 50
 # Endpoints are URLs we POST to: only the browsers' push services, never an arbitrary host (SSRF).
 PUSH_HOSTS = (
@@ -121,7 +123,7 @@ def _messages(session: Session, ev: OrderEvent) -> list[Message]:
               join sessions x on x.id = s.session_id and x.expires_at > :now
               where s.user_id = u.id order by s.created_at desc limit :cap
             ) s on true
-            where o.id = :order and u.is_demo = o.is_demo
+            where o.id = :order and u.is_demo = o.is_demo and not u.is_demo
             """  # noqa: S608 - `who` is one of three fixed expressions above
         ),
         {

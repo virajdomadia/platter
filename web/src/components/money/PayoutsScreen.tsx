@@ -105,6 +105,9 @@ export function PayoutsScreen() {
             <h2 id="acc-h" style={{ fontSize: 17 }}>
               Balances
             </h2>
+            <p className="muted" id="pay-help" style={{ fontSize: 13, margin: "4px 0 8px" }}>
+              To pay out, type the UPI or bank reference you paid with, then Mark paid.
+            </p>
             {data.accounts.length === 0 ? (
               <p className="muted">No delivered orders yet.</p>
             ) : (
@@ -160,13 +163,17 @@ export function PayoutsScreen() {
                         <td>{STATUS_LABEL[o.status]}</td>
                         <td className="num">{inr(o.total_paise)}</td>
                         <td>
-                          {o.refund && o.refund.status !== "failed" ? (
-                            <span className={`chip ${o.refund.status === "processed" ? "mint" : "lemon"}`}>{REFUND[o.refund.status]}</span>
+                          {o.refund?.status === "processed" ? (
+                            <span className="chip mint">{REFUND.processed}</span>
                           ) : (
-                            <button type="button" className="btn small ghost" aria-disabled={busy !== null} onClick={() => void refund(o.id, o.number)}>
-                              {o.refund ? "Retry refund" : "Refund"}
-                              <span className="sr-only"> {o.number}</span>
-                            </button>
+                            // A queued or sending refund can be stuck (a request cut off): retrying asks Razorpay first.
+                            <span className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+                              {o.refund && <span className={`chip ${o.refund.status === "failed" ? "peach" : "lemon"}`}>{REFUND[o.refund.status]}</span>}
+                              <button type="button" className="btn small ghost" aria-disabled={busy !== null} onClick={() => void refund(o.id, o.number)}>
+                                {o.refund ? "Retry refund" : "Refund"}
+                                <span className="sr-only"> {o.number}</span>
+                              </button>
+                            </span>
                           )}
                         </td>
                       </tr>
@@ -211,7 +218,9 @@ function AccountRow({ a, busy, onPay }: { a: Account; busy: boolean; onPay: (a: 
           className="mn-pay"
           onSubmit={(e) => {
             e.preventDefault();
-            if (ok && !busy) onPay(a, rupees, ref.trim());
+            if (busy) return;
+            if (ok) onPay(a, rupees, ref.trim());
+            else toast("Not paid yet", ref.trim() ? `Enter an amount up to ${inr(a.balance_paise)}.` : "Add the UPI or bank reference first.");
           }}
         >
           <label className="sr-only" htmlFor={`amt-${a.account}`}>
@@ -238,7 +247,7 @@ function AccountRow({ a, busy, onPay }: { a: Account; busy: boolean; onPay: (a: 
             value={ref}
             onChange={(e) => setRef(e.target.value)}
           />
-          <button className="btn small" aria-disabled={!ok || busy}>
+          <button className="btn small" aria-disabled={!ok || busy} aria-describedby="pay-help">
             {busy ? "Paying…" : "Mark paid"}
           </button>
         </form>

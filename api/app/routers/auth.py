@@ -26,7 +26,13 @@ DEMO_EMAILS = {
 
 
 async def me_of(db: AsyncSession, user: User) -> s.Me:
-    me = s.Me(id=str(user.id), name=user.name, email=user.email, role=user.role.value)  # type: ignore[arg-type]
+    me = s.Me(
+        id=str(user.id),
+        name=user.name,
+        email=user.email,
+        role=user.role.value,  # type: ignore[arg-type]
+        is_demo=user.is_demo,
+    )
     if user.role == Role.restaurant:
         r = (
             await db.execute(select(Restaurant).where(Restaurant.owner_user_id == user.id))

@@ -800,6 +800,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/rider/demo-offer": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Demo Offer
+         * @description Demo phone only: ring a sample offer now (real dispatch needs a live GPS fix, which a
+         *     desktop browser often can't give). 409 while on a job, offline, or with an offer showing.
+         */
+        post: operations["demo_offer_rider_demo_offer_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/rider/earnings": {
         parameters: {
             query?: never;
@@ -964,8 +985,11 @@ export interface paths {
         put?: never;
         /**
          * Razorpay Webhook
-         * @description `payment.captured` → the same idempotent `mark_paid` as verify; event ids are deduped, so
-         *     a replay is a no-op. `payment.failed` changes nothing (the order expires at 15 min).
+         * @description `payment.authorized` / `payment.captured` → the same `orders.take_payment` as verify (it
+         *     captures only the order's own payment, and never keeps any other); `refund.failed` → the row
+         *     goes back to `failed` for a retry. Event ids are deduped, so a replay is a no-op, and an event
+         *     about a payment already settled answers 200 (Razorpay retries anything else and can disable the
+         *     hook). `payment.failed` changes nothing (the order expires at 15 min).
          */
         post: operations["razorpay_webhook_webhooks_razorpay_post"];
         delete?: never;
@@ -1343,6 +1367,11 @@ export interface components {
             email: string;
             /** Id */
             id: string;
+            /**
+             * Is Demo
+             * @default false
+             */
+            is_demo: boolean;
             /** Name */
             name: string;
             restaurant?: components["schemas"]["MeRestaurant"] | null;
@@ -3537,6 +3566,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    demo_offer_rider_demo_offer_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RiderMe"];
                 };
             };
         };

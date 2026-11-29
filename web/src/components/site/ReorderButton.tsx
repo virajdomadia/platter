@@ -14,7 +14,7 @@ type Reorder = {
   dropped: string[];
 };
 
-export function ReorderButton({ orderId, number }: { orderId: string; number: string }) {
+export function ReorderButton({ orderId, number, tone = "white" }: { orderId: string; number: string; tone?: string }) {
   const router = useRouter();
   const cart = useCart();
   const [busy, setBusy] = useState(false);
@@ -39,7 +39,7 @@ export function ReorderButton({ orderId, number }: { orderId: string; number: st
     }
   };
   return (
-    <button type="button" className="btn small white" onClick={() => void go()} aria-disabled={busy}>
+    <button type="button" className={`btn small ${tone}`} onClick={() => void go()} aria-disabled={busy}>
       {busy ? "Adding…" : "Reorder"}
       <span className="sr-only"> {number}</span>
     </button>

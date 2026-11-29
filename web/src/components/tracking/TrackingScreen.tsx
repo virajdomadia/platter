@@ -1,15 +1,16 @@
 "use client";
 
-// S5 — the hero. The map is the biggest tile: the route draws itself, the rider glides along it
+// S5, the hero. The map is the biggest tile: the route draws itself, the rider glides along it
 // between fixes, a coral trail follows; the ETA rolls down; the status rail lights from the event
 // log; tiles re-spring and change colour as the order moves (the page itself is the status).
-// Everything arrives over one EventSource (`/api/orders/{id}/events`) — a reconnect replays what
+// Everything arrives over one EventSource (`/api/orders/{id}/events`); a reconnect replays what
 // was missed from the durable log.
 import Image from "next/image";
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { Map, type MapMarker, type MapRoute } from "@/components/map/Map";
 import { PushOptIn } from "@/components/ui/PushOptIn";
+import { ReorderButton } from "@/components/site/ReorderButton";
 import { RatingCard } from "./RatingCard";
 import { api, errorMessage, type OrderOut } from "@/lib/api";
 import { clock, etaLabel, inr, km, minutes, STATUS_LABEL } from "@/lib/format";
@@ -41,6 +42,12 @@ export function TrackingScreen({ initial }: { initial: OrderOut }) {
   const o = rated ? { ...live.order, rating: rated } : live.order;
   const [now, setNow] = useState(() => Date.now());
   const [cancelling, setCancelling] = useState(false);
+  const [sure, setSure] = useState(false); // cancelling takes two taps: a paid order is refunded
+  useEffect(() => {
+    if (!sure) return;
+    const t = window.setTimeout(() => setSure(false), 6000);
+    return () => window.clearTimeout(t);
+  }, [sure]);
   const [trail, setTrail] = useState<LatLng[]>(() => initial.trail.map((p) => [p[0], p[1]] as LatLng));
 
   useEffect(() => {
@@ -139,9 +146,16 @@ export function TrackingScreen({ initial }: { initial: OrderOut }) {
             <PushOptIn compact>get a notification when it is accepted, on the way and delivered, even with this tab closed</PushOptIn>
           )}
           {status === "placed" && (
-            <button className="btn small ghost" onClick={cancel} disabled={cancelling}>
-              {cancelling ? "Cancelling…" : "Cancel order"}
-            </button>
+            <>
+              <button className={`btn small ${sure ? "coral" : "ghost"}`} onClick={sure ? cancel : () => setSure(true)} disabled={cancelling} aria-live="polite">
+                {cancelling ? "Cancelling…" : !sure ? "Cancel order" : o.payment === "cod" ? "Yes, cancel it" : `Cancel and refund ${inr(o.totals.total_paise)}`}
+              </button>
+              {sure && !cancelling && (
+                <button className="btn small ghost" onClick={() => setSure(false)}>
+                  Keep it
+                </button>
+              )}
+            </>
           )}
         </div>
       </div>
@@ -178,7 +192,7 @@ export function TrackingScreen({ initial }: { initial: OrderOut }) {
                 {o.refund.status === "processed"
                   ? `${inr(o.refund.amount_paise)} refunded to your payment method (3 to 5 working days).`
                   : o.refund.status === "failed"
-                    ? `Your refund of ${inr(o.refund.amount_paise)} hit a snag. We'll retry it.`
+                    ? `Your refund of ${inr(o.refund.amount_paise)} hit a snag. We retry it on its own; check back here in a few minutes.`
                     : `Refunding ${inr(o.refund.amount_paise)} to your payment method.`}
               </small>
             )}
@@ -195,7 +209,7 @@ export function TrackingScreen({ initial }: { initial: OrderOut }) {
               <span className="roll"><span key={minutes(eta.eta_s)}>{minutes(eta.eta_s)}</span></span> min
             </b>
             <small>
-              {eta.phase === "cooking" ? "kitchen is cooking" : eta.phase === "to_restaurant" ? "rider heading to the kitchen" : remaining !== null ? `${km(remaining)} to go` : "on the way to you"}
+              {status === "placed" ? "waiting for the kitchen to accept" : eta.phase === "cooking" ? "kitchen is cooking" : eta.phase === "to_restaurant" ? "rider heading to the kitchen" : remaining !== null ? `${km(remaining)} to go` : "on the way to you"}
               {eta.method === "line" ? " · straight-line estimate" : ""}
             </small>
           </>
@@ -230,7 +244,7 @@ export function TrackingScreen({ initial }: { initial: OrderOut }) {
         ) : (
           <>
             <span className="av" aria-hidden="true">🛵</span>
-            <div><b>{ended ? "No rider" : "Rider"}</b><small>{ended ? "—" : "assigned when the kitchen accepts"}</small></div>
+            <div><b>{ended ? "No rider" : "Rider"}</b><small>{ended ? "not needed" : "assigned when the kitchen accepts"}</small></div>
           </>
         )}
       </div>
@@ -275,7 +289,7 @@ export function TrackingScreen({ initial }: { initial: OrderOut }) {
         {delivered && <RatingCard order={o} onRated={(next) => setRated(next.rating ?? null)} />}
         {(delivered || ended) && (
           <div className="row" style={{ marginTop: 10 }}>
-            <Link className="btn small" href={`/r/${o.restaurant.slug}`}>Order again</Link>
+            <ReorderButton orderId={o.id} number={o.number} tone="" />
             <Link className="btn small ghost" href="/orders">All orders</Link>
           </div>
         )}

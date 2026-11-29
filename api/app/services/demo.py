@@ -319,11 +319,11 @@ async def ensure_restaurant_scene(db: AsyncSession, restaurant: Restaurant) -> N
     await sim.advance(db, restaurant_id=restaurant.id)
     restaurant.board_seen_at = clock.now()
     # A visitor may have switched every dish off; the next visitor gets a working kitchen, and the
-    # menu editor's private copy starts again from the live menu.
+    # menu editor's copy starts again from the live menu once nobody has used it for a while.
     await db.execute(
         update(MenuItem).where(MenuItem.restaurant_id == restaurant.id).values(is_available=True)
     )
-    await menu.reset_sandbox(db, restaurant)
+    await menu.refresh_sandbox(db, restaurant)
     active = await _active(db, Order.restaurant_id == restaurant.id)
     customers = await sim_customers(db)
     random.shuffle(customers)
@@ -407,6 +407,47 @@ async def ensure_rider_scene(db: AsyncSession, rider: Rider) -> None:
                     ready_in_s=90,
                 )
                 return
+
+
+async def offer_sample(db: AsyncSession, rider: Rider) -> Order | None:
+    """The demo phone's "Send me a sample offer": a sim customer's fresh order at an open kitchen
+    near the phone (not the demo board, which a visitor may be holding), accepted and offered to
+    this phone first, so the 30-second ring can be seen without GPS. Ready in about 90 s once
+    taken; declined or missed, it goes to the next rider as usual. The caller has checked the
+    phone is free and commits."""
+    from app.services import dispatch
+
+    pos = await dispatch.position_of(db, rider.id)
+    lat, lng = pos or (12.9352, 77.6195)  # Koramangala 5th Block, the demo's centre
+    kitchens = [
+        r for r in await open_restaurants_near(db, lat, lng) if r.slug != DEMO_RESTAURANT_SLUG
+    ]
+    customers = await sim_customers(db)
+    random.shuffle(customers)
+    for restaurant in kitchens[:6]:
+        for c in customers:
+            home = await home_of(db, c)
+            if home is None:
+                continue
+            if await orders.straight_distance(db, restaurant.id, home[1], home[2]) > 4000:
+                continue
+            order = await stage(db, customer=c, restaurant=restaurant, drop=home, phase="placed")
+            if order is None:
+                continue
+            await orders.transition(db, order.id, S.accepted, SYSTEM, offer_to=rider)
+            await orders.transition(db, order.id, S.preparing, SYSTEM)
+            accepted = clock.now() - dt.timedelta(seconds=max(60, restaurant.prep_min * 60 - 90))
+            await _shift(
+                db,
+                order,
+                {
+                    "placed": accepted - dt.timedelta(seconds=40),
+                    "accepted": accepted,
+                    "preparing": accepted,
+                },
+            )
+            return order
+    return None
 
 
 async def ensure_admin_scene(db: AsyncSession) -> None:

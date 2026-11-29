@@ -290,3 +290,100 @@ async def test_earnings_for_the_kitchen_and_the_rider(world, app):
         await login(phone, db, rider_email)
         e = (await phone.get("/rider/earnings")).json()
     assert e["balance_paise"] == ledger.rider_pay(order.distance_m)
+
+
+async def test_a_refund_stuck_sending_is_found_on_retry_not_marked_failed(world, app, monkeypatch):
+    """Review 2026-11-29 M3: Razorpay took the refund, then the process died before our write.
+    The admin's retry asks Razorpay first and records the refund that happened."""
+    import httpx
+
+    from tests.test_razorpay_http import fake_http
+
+    db = world
+    order = await paid(db)
+    await orders.transition(db, order.id, S.cancelled, Actor("customer", user_id=order.user_id))
+    await db.commit()
+    await db.execute(
+        text("update refunds set status = 'sending', updated_at = :t where order_id = :o"),
+        {"t": clock.now(), "o": order.id},
+    )
+    await db.commit()
+    clock.advance(6 * 60)
+    items = [{"id": "rfnd_before_crash", "amount": order.total_paise, "status": "processed"}]
+    seen = fake_http(monkeypatch, lambda r: httpx.Response(200, json={"items": items}))
+    async with await make_client(app) as admin:
+        await login(admin, db, ADMIN)
+        r = await admin.post(f"/admin/orders/{order.id}/refund")
+    assert r.status_code == 200 and r.json()["refund"]["status"] == "processed"
+    assert [x.method for x in seen] == ["GET"]  # nothing sent twice
+    row = (await db.execute(select(Refund).where(Refund.order_id == order.id))).scalar_one()
+    await db.refresh(row)
+    assert row.razorpay_refund_id == "rfnd_before_crash"
+
+
+async def test_a_refund_left_pending_is_retried_when_the_customer_opens_the_order(world, app, rzp):
+    """The request was cut off between its commit and `send`: nobody else will look, so the
+    customer's own tracking page retries it once it is 5 minutes stale."""
+    db = world
+    order = await paid(db)
+    await orders.transition(db, order.id, S.cancelled, Actor("customer", user_id=order.user_id))
+    await db.commit()  # and no send()
+    async with await make_client(app) as c:
+        await login(c, db, "ananya@platter.demo")
+        assert (await c.get(f"/orders/{order.id}")).json()["refund"]["status"] == "pending"
+        assert rzp == []  # fresh: left to the request that made it
+        clock.advance(6 * 60)
+        assert (await c.get(f"/orders/{order.id}")).json()["refund"]["status"] == "processed"
+    assert rzp == [(order.razorpay_payment_id, order.total_paise)]
+
+
+async def test_the_ledger_shows_a_refund_only_once_it_is_processed(world, app, monkeypatch):
+    from app.core.errors import ApiError
+
+    db = world
+    order = await deliver(db, await paid(db))
+
+    async def down(settings, payment_id, amount_paise, *, receipt):  # type: ignore[no-untyped-def]
+        raise ApiError(502, "refund_failed", "down")
+
+    monkeypatch.setattr(razorpay, "refund", down)
+    async with await make_client(app) as admin:
+        await login(admin, db, ADMIN)
+        r = await admin.post(f"/admin/orders/{order.id}/refund")
+        assert r.json()["refund"]["status"] == "failed"
+        assert "refund" not in await entries(db, order.id)  # no money went back yet
+
+        async def up(settings, payment_id, amount_paise, *, receipt):  # type: ignore[no-untyped-def]
+            return "rfnd_ok"
+
+        monkeypatch.setattr(razorpay, "refund", up)
+        r = await admin.post(f"/admin/orders/{order.id}/refund")
+        assert r.json()["refund"]["status"] == "processed"
+    rows = await entries(db, order.id)
+    assert rows["refund"] == -order.total_paise and sum(rows.values()) == 0
+
+
+async def test_a_refund_razorpay_later_fails_goes_back_to_failed(world, app, rzp):
+    import hashlib
+    import hmac
+    import json
+
+    db = world
+    order = await paid(db)
+    await orders.transition(db, order.id, S.cancelled, Actor("customer", user_id=order.user_id))
+    await db.commit()
+    await refunds.send(db, app_settings(), order.id)
+    body = json.dumps(
+        {"event": "refund.failed", "payload": {"refund": {"entity": {"id": "rfnd_1"}}}}
+    ).encode()
+    sig = hmac.new(b"hook-secret", body, hashlib.sha256).hexdigest()
+    async with await make_client(app) as c:
+        r = await c.post(
+            "/webhooks/razorpay",
+            content=body,
+            headers={"x-razorpay-signature": sig, "x-razorpay-event-id": "evt_rf"},
+        )
+    assert r.status_code == 200
+    row = (await db.execute(select(Refund).where(Refund.order_id == order.id))).scalar_one()
+    await db.refresh(row)
+    assert row.status == "failed" and row.razorpay_refund_id is None

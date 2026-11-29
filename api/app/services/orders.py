@@ -18,6 +18,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import clock
+from app.core.config import Settings
 from app.core.errors import ApiError
 from app.models import (
     LegKind,
@@ -33,7 +34,7 @@ from app.models import (
     User,
 )
 from app.models.geo import latlng, make_point
-from app.services import dispatch, events, hours, ledger, refunds, routing
+from app.services import dispatch, events, hours, ledger, razorpay, refunds, routing
 from app.services.events import SYSTEM, Actor
 
 S = OrderStatus
@@ -307,9 +308,11 @@ async def transition(
     *,
     reason: str | None = None,
     rider: Rider | None = None,
+    offer_to: Rider | None = None,
     at: dt.datetime | None = None,
 ) -> Order:
-    """`rider`: on `accepted`, dispatch to this rider instead of the nearest (demo staging).
+    """`rider`: on `accepted`, dispatch to this rider instead of the nearest (demo staging);
+    `offer_to`: offer it to this rider first (the demo phone's sample offer).
     `at`: when it happened, if earlier than now — the lazy simulation catching up stamps each
     step with the moment it really happened (a sim's arrival = leg start + duration)."""
     order = await lock(db, order_id)
@@ -327,7 +330,7 @@ async def transition(
         payload["reason"] = order.reject_reason
     await db.flush()
     await events.append(db, order.id, str(to), actor, payload, at=now)
-    await _side_effects(db, order, to, rider)
+    await _side_effects(db, order, to, rider, offer_to)
     return order
 
 
@@ -342,13 +345,17 @@ async def _open_leg_of(db: AsyncSession, order: Order) -> RiderLeg | None:
 
 
 async def _side_effects(
-    db: AsyncSession, order: Order, to: OrderStatus, chosen: Rider | None = None
+    db: AsyncSession,
+    order: Order,
+    to: OrderStatus,
+    chosen: Rider | None = None,
+    offer_to: Rider | None = None,
 ) -> None:
     if to == S.accepted:
         if chosen is not None:  # demo staging hands the order straight to its rider
             await dispatch.assign_rider(db, order, chosen, started_at=order.accepted_at)
         else:
-            await dispatch.offer(db, order, at=order.accepted_at)
+            await dispatch.offer(db, order, at=order.accepted_at, rider=offer_to)
     elif to == S.ready and order.rider_id is not None:
         # A sim rider already waiting at the counter picks up at once.
         rider = await db.get(Rider, order.rider_id)
@@ -387,6 +394,32 @@ async def _side_effects(
 
 
 # --- payments ---------------------------------------------------------------------------------
+
+
+async def take_payment(
+    db: AsyncSession,
+    settings: Settings,
+    order_id: uuid.UUID,
+    payment_id: str,
+    *,
+    captured: bool = False,
+) -> Order | None:
+    """Verify and the webhook both end here. Decided under the order's lock, before any money
+    moves: only the order's first payment, while it still needs one (unpaid, or expired and then
+    refunded by `mark_paid`), is captured for the exact total. A replay of that payment is a no-op.
+    Any other payment for this Razorpay order (a second attempt, or one for an order that is
+    already paid or cancelled) is never kept: `razorpay.release` leaves it uncaptured so Razorpay
+    voids it, or refunds it if it was already captured. `captured`: Razorpay says it already is.
+    The caller commits. The lock is held across the Razorpay call so two payments can't both win."""
+    order = await lock(db, order_id)
+    if order is None or order.razorpay_payment_id == payment_id:
+        return order
+    if order.razorpay_payment_id is None and order.status in (S.pending_payment, S.expired):
+        if not captured:
+            await razorpay.capture(settings, payment_id, order.total_paise)
+        return await mark_paid(db, order.id, payment_id)
+    await razorpay.release(settings, payment_id, order.total_paise, receipt=order.number)
+    return order
 
 
 async def mark_paid(db: AsyncSession, order_id: uuid.UUID, payment_id: str) -> Order | None:

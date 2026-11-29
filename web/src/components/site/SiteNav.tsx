@@ -46,6 +46,7 @@ export function TopBar() {
                 className="btn small ghost"
                 onClick={async () => {
                   await signOut().catch(() => undefined);
+                  router.push("/"); // not a refresh: a signed-in page would bounce to /sign-in?next=
                   router.refresh();
                 }}
               >

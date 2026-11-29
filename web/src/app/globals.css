@@ -339,9 +339,6 @@ button:disabled {
 .btn:active:not(:disabled) {
   transform: scale(0.97);
 }
-.btn:disabled {
-  opacity: 0.45;
-}
 .btn.ghost {
   background: var(--bg);
   color: var(--ink);
@@ -352,11 +349,6 @@ button:disabled {
 .btn.white {
   background: #fff;
   color: var(--ink);
-}
-/* v2: buttons that keep focus while unavailable say so with aria-disabled, and look it */
-.btn[aria-disabled="true"] {
-  opacity: 0.55;
-  cursor: not-allowed;
 }
 .btn.coral {
   background: var(--coral-deep);
@@ -966,4 +958,32 @@ textarea.input {
 .push-done {
   margin: 0;
   padding: 8px 12px;
+}
+
+/* Demo sign-in can take a while on a cold start: say so where the visitor tapped. */
+.demo-wait {
+  flex-basis: 100%;
+  margin: 8px 0 0;
+  min-height: 1.4em;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink2);
+}
+.demo-wait:empty {
+  margin: 0;
+  min-height: 0;
+}
+
+/* Unavailable reads as unavailable, but stays legible (AA): a muted fill with dark text, not a faded
+   purple. Every such button also says why nearby. Last in the file: it beats every tone. */
+.btn:disabled,
+.btn[aria-disabled="true"] {
+  background: #dcd7ea;
+  color: var(--ink2);
+  cursor: not-allowed;
+}
+.btn.ghost:disabled,
+.btn.ghost[aria-disabled="true"] {
+  background: var(--bg);
+  color: var(--muted);
 }

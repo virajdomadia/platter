@@ -167,11 +167,11 @@ export function HomeScreen() {
             )}
           </div>
           <div className="tile peach spring stat">
-            <b className="num">{cards ? orderable.length : "–"}</b>
-            <small>{cards ? (orderable.length === 1 ? "kitchen can reach you now" : "kitchens can reach you now") : "finding kitchens…"}</small>
+            <b className="num">{cards ? orderable.length : "-"}</b>
+            <small>{cards ? `of ${cards.length} shown ${orderable.length === 1 ? "is" : "are"} open and can deliver to you now` : "finding kitchens…"}</small>
           </div>
           <div className="tile mint spring stat">
-            <b className="num">{fastest ? `${minutes(fastest.eta_s)}′` : "–"}</b>
+            <b className="num">{fastest ? `${minutes(fastest.eta_s)}′` : "-"}</b>
             <small>{fastest ? `fastest right now: ${fastest.name}` : "fastest kitchen"}</small>
           </div>
 
@@ -287,6 +287,10 @@ function SearchBar({
   count: number | null;
 }) {
   const set = (patch: Partial<Filters>) => setFilters({ ...filters, ...patch });
+  // Eight cuisines, then "More": two dozen chips pushed the first kitchens below the fold.
+  const [all, setAll] = useState(false);
+  const picked = cuisines.find((c) => c.toLowerCase() === filters.cuisine.toLowerCase());
+  const shown = all ? cuisines : [...cuisines.slice(0, 8), ...(picked && !cuisines.slice(0, 8).includes(picked) ? [picked] : [])];
   return (
     <div role="search" className="tile span-all home-search" aria-label="Find a kitchen">
       <div className="home-search-row">
@@ -295,7 +299,7 @@ function SearchBar({
           <input
             className="input"
             type="search"
-            placeholder="Search a dish or kitchen: dosa, momos…"
+            placeholder="Search dishes or kitchens"
             maxLength={60}
             value={filters.q}
             onChange={(e) => set({ q: e.target.value })}
@@ -316,7 +320,7 @@ function SearchBar({
         <button type="button" className={`chip ${filters.veg ? "dark" : ""}`} aria-pressed={filters.veg} onClick={() => set({ veg: !filters.veg })}>
           <span className="veg" aria-hidden="true" /> Pure veg
         </button>
-        {cuisines.map((c) => {
+        {shown.map((c) => {
           const on = filters.cuisine.toLowerCase() === c.toLowerCase();
           return (
             <button key={c} type="button" className={`chip ${on ? "dark" : ""}`} aria-pressed={on} onClick={() => set({ cuisine: on ? "" : c })}>
@@ -324,6 +328,11 @@ function SearchBar({
             </button>
           );
         })}
+        {cuisines.length > 8 && (
+          <button type="button" className="chip lav" aria-expanded={all} onClick={() => setAll(!all)}>
+            {all ? "Fewer" : `More (${cuisines.length - 8})`}
+          </button>
+        )}
       </div>
       <p className="sr-only" role="status">
         {count === null ? "" : `${count} kitchen${count === 1 ? "" : "s"} shown`}

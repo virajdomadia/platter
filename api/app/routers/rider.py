@@ -13,7 +13,7 @@ from app import schemas as s
 from app.core import clock
 from app.core.config import Settings, current_settings
 from app.core.db import get_session
-from app.core.errors import not_found
+from app.core.errors import ApiError, not_found
 from app.models import (
     ACTIVE_STATUSES,
     LegKind,
@@ -28,7 +28,7 @@ from app.models import (
 )
 from app.models.geo import latlng
 from app.routers import sse
-from app.services import auth, dispatch, ledger, limits, orders, routing, sim, views
+from app.services import auth, demo, dispatch, ledger, limits, orders, routing, sim, views
 from app.services import stream as stream_service
 from app.services.events import Actor
 
@@ -156,6 +156,37 @@ async def decline_offer(
     settings: Settings = Depends(current_settings),
 ) -> s.Job | None:
     return await _answer(request, offer_id, "declined", who, db, settings)
+
+
+@router.post("/demo-offer", response_model=s.RiderMe)
+async def demo_offer(
+    request: Request,
+    who: auth.RiderUser = Depends(auth.require_rider),
+    db: AsyncSession = Depends(get_session),
+    settings: Settings = Depends(current_settings),
+) -> s.RiderMe:
+    """Demo phone only: ring a sample offer now (real dispatch needs a live GPS fix, which a
+    desktop browser often can't give). 409 while on a job, offline, or with an offer showing."""
+    if not who.user.is_demo:
+        raise not_found("No such action")
+    await limits.hit(db, f"demo-offer:{limits.client_ip(request, settings)}", 10)
+    rider = (
+        await db.execute(select(Rider).where(Rider.id == who.rider.id).with_for_update())
+    ).scalar_one()
+    if rider.status != RiderStatus.available:
+        busy = rider.status == RiderStatus.busy
+        raise ApiError(
+            409,
+            "rider_busy" if busy else "rider_offline",
+            "Finish your current job first" if busy else "Switch Taking jobs on first",
+        )
+    open_offer = await db.execute(
+        select(Offer.id).where(Offer.rider_id == rider.id, Offer.state == "sent")
+    )
+    if open_offer.first() is None and await demo.offer_sample(db, rider) is None:
+        raise ApiError(409, "no_kitchen", "No kitchen near you is open right now")
+    await db.commit()
+    return await rider_me(db, rider)
 
 
 @router.post("/position", status_code=204)

@@ -158,3 +158,39 @@ async def test_the_rider_rating_needs_a_rider(world, app):
             f"/orders/{order.id}/rating", json={"restaurant_stars": 5, "rider_stars": 5}
         )
         assert r.status_code == 201 and r.json()["rating"]["rider_stars"] is None
+
+
+async def test_a_demo_visitors_note_is_not_shown_to_the_next_visitor(world, app):
+    """Review 2026-11-29 L3: the demo customer is shared; a note is shown back briefly only."""
+    db = world
+    order = await delivered(db)
+    async with await make_client(app) as c:
+        await login(c, db, "ananya@platter.demo")
+        r = await c.post(f"/orders/{order.id}/rating", json={"restaurant_stars": 4, "line": "hi"})
+        assert r.json()["rating"]["line"] == "hi"
+        clock.advance(11 * 60)
+        rating = (await c.get(f"/orders/{order.id}")).json()["rating"]
+        assert rating["restaurant_stars"] == 4 and rating["line"] is None
+
+
+async def test_one_account_moves_a_kitchens_score_once_a_day(world, app, client):
+    """Review 2026-11-29 L4: a sign-up's self-delivered cash orders can't drift a score."""
+    from tests.test_demo_isolation import real_order
+
+    db = world
+    before = (await card(client, "bandstand-kitchen"))["rating"]
+    first = await real_order(app, db)
+    async with await make_client(app) as c:
+        r = await c.post(
+            "/auth/sign-in", json={"email": "priya@example.com", "password": "correct horse"}
+        )
+        assert r.status_code == 200
+        second = await place(db, slug="bandstand-kitchen", email="priya@example.com")
+        for o in (first, second):
+            await db.execute(
+                text("update orders set status = 'delivered' where id = :o"), {"o": o.id}
+            )
+            await db.commit()
+            r = await c.post(f"/orders/{o.id}/rating", json={"restaurant_stars": 1})
+            assert r.status_code == 201
+    assert (await card(client, "bandstand-kitchen"))["rating"] == round((before * 10 + 1) / 11, 1)

@@ -237,6 +237,7 @@ function DemoCheckout() {
 
 function CartSheet({ cart, card, onClose, onCheckout }: { cart: Cart; card: RestaurantCard; onClose: () => void; onCheckout: () => void }) {
   const sub = subtotal(cart);
+  const pin = usePin();
   const me = useMe();
   const [sure, setSure] = useState(false); // emptying takes two taps: one mis-tap can't lose the cart
   useEffect(() => {
@@ -282,7 +283,7 @@ function CartSheet({ cart, card, onClose, onCheckout }: { cart: Cart; card: Rest
             <div><span>Delivery · about {km(card.distance_m * 1.3)}</span><span className="num">≈ {inr(card.delivery_fee_paise)}</span></div>
             <div><span>Platform fee</span><span className="num">₹5</span></div>
             <div className="t"><span>Estimated total</span><span className="num">≈ {inr(sub + card.delivery_fee_paise + 500)}</span></div>
-            <p className="muted" style={{ fontSize: 12, marginTop: 6 }}>Checkout prices the delivery on the road distance to your address.</p>
+            <p className="muted" style={{ fontSize: 12, marginTop: 6 }}>Estimated to {pin.label}, the pin you set. Checkout prices the road distance to the address you pick there.</p>
           </div>
           <div className="grid2">
             <button

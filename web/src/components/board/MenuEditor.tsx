@@ -6,7 +6,7 @@
 // kitchen edits a private copy (`menu.sandbox`): customers keep seeing the live menu.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { RoleBar } from "@/components/ui/RoleBar";
-import { api, errorMessage, type MenuItem, type MenuOut } from "@/lib/api";
+import { api, ApiError, errorMessage, type MenuItem, type MenuOut } from "@/lib/api";
 import { inr } from "@/lib/format";
 import { toast } from "@/lib/toast";
 import { BoardTabs } from "./BoardTabs";
@@ -80,6 +80,18 @@ export function MenuEditor() {
       .catch(() => setPhotos([]));
   }, [photos]);
 
+  /** Say what went wrong. A 404 in the demo sandbox means it was rebuilt under this editor (idle
+   * for 30 minutes, then a new demo sign-in): reload the fresh copy instead of failing again. */
+  function failed(what: string, err: unknown) {
+    if (menu?.sandbox && err instanceof ApiError && err.status === 404) {
+      toast("The demo kitchen was reset", "Nobody had edited it for 30 minutes, so it started again from the live menu. Here's the fresh copy.");
+      setDraft(null);
+      void load();
+      return;
+    }
+    toast(`Couldn't ${what}`, errorMessage(err));
+  }
+
   /** Run a save that answers with the whole menu; say what went wrong if it fails. */
   async function save(what: string, call: () => Promise<MenuOut>): Promise<boolean> {
     setBusy(true);
@@ -87,7 +99,7 @@ export function MenuEditor() {
       setMenu(await call());
       return true;
     } catch (err) {
-      toast(`Couldn't ${what}`, errorMessage(err));
+      failed(what, err);
       return false;
     } finally {
       setBusy(false);
@@ -104,7 +116,7 @@ export function MenuEditor() {
       setMenu((m) => (m ? setAvailable(m, saved.id, saved.is_available) : m));
     } catch (err) {
       setMenu((m) => (m ? setAvailable(m, item.id, item.is_available) : m));
-      toast(`Couldn't update ${item.name}`, errorMessage(err));
+      failed(`update ${item.name}`, err);
     } finally {
       setPending((s) => {
         const n = new Set(s);
@@ -168,7 +180,7 @@ export function MenuEditor() {
 
       {menu && menu.sandbox && (
         <p className="tile lemon me-note" role="note">
-          Demo kitchen: your edits stay in this demo and reset at the next demo sign-in. Customers keep seeing the live menu.
+          Demo kitchen: everyone trying the demo right now shares this copy, and it starts again from the live menu after 30 minutes without edits. Customers keep seeing the live menu.
         </p>
       )}
 
@@ -296,7 +308,7 @@ export function MenuEditor() {
                 await api(`/restaurant/items/${draft.id}`, { method: "PATCH", body });
                 ok = true;
               } catch (err) {
-                toast("Couldn't save the dish", errorMessage(err));
+                failed("save the dish", err);
                 ok = false;
               } finally {
                 setBusy(false);

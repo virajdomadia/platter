@@ -10,6 +10,7 @@ import { Map } from "@/components/map/Map";
 import { api, ApiError, errorMessage, type Address, type OrderStart, type PaymentsConfig, type Quote, type RestaurantOut } from "@/lib/api";
 import { drop, saveCart, useCart } from "@/lib/cart";
 import { etaLabel, inr, km } from "@/lib/format";
+import { haversine } from "@/lib/geo";
 import { usePin } from "@/lib/pin";
 import { useMe } from "@/lib/session";
 import { toast } from "@/lib/toast";
@@ -58,11 +59,14 @@ export function CheckoutScreen() {
     api<Address[]>("/addresses")
       .then((list) => {
         setAddresses(list);
-        if (pin.addressId && list.some((a) => a.id === pin.addressId)) setWhere(pin.addressId);
+        // The saved address the pin came from, unless it has moved since (the demo account is
+        // shared): then the pin itself, so checkout prices the same spot the cart estimated.
+        const same = list.find((a) => a.id === pin.addressId);
+        if (same && haversine([same.lat, same.lng], [pin.lat, pin.lng]) < 100) setWhere(same.id);
       })
       .catch(() => setAddresses([]));
     api<PaymentsConfig>("/orders/config").then(setConfig).catch(() => setConfig({ razorpay_key_id: null }));
-  }, [me, pin.addressId]);
+  }, [me, pin.addressId, pin.lat, pin.lng]);
 
   useEffect(() => {
     if (cart) api<RestaurantOut>(`/restaurants/${cart.restaurant.slug}`).then(setRestaurant).catch(() => undefined);
@@ -71,7 +75,7 @@ export function CheckoutScreen() {
   const options: Where[] = useMemo(
     () => [
       ...(addresses ?? []).map((a) => ({ key: a.id, label: a.label, line: a.line, lat: a.lat, lng: a.lng })),
-      { key: "pin", label: pin.label, line: pinLine, lat: pin.lat, lng: pin.lng, editable: true },
+      { key: "pin", label: "Pin on the map", line: pinLine, lat: pin.lat, lng: pin.lng, editable: true },
     ],
     [addresses, pin, pinLine],
   );
@@ -142,6 +146,13 @@ export function CheckoutScreen() {
           saveCart(null);
           router.push(`/orders/${start.order.id}`);
         } catch (err) {
+          if (err instanceof ApiError && err.code === "already_paid") {
+            // A second payment for an order already paid: the order stands, this one goes back.
+            toast("Already paid", errorMessage(err));
+            saveCart(null);
+            router.push(`/orders/${start.order.id}`);
+            return;
+          }
           toast("Payment not confirmed", errorMessage(err));
         }
       },
@@ -203,7 +214,7 @@ export function CheckoutScreen() {
             {options.map((o) => (
               <button key={o.key} role="radio" aria-checked={where === o.key} className={`addr-opt ${where === o.key ? "on" : ""}`} onClick={() => setWhere(o.key)}>
                 <b>{o.label}</b>
-                <span>{o.editable ? "the pin on the map" : o.line}</span>
+                <span>{o.editable ? pin.label : o.line}</span>
               </button>
             ))}
           </div>

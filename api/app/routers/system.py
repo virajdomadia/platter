@@ -36,9 +36,11 @@ async def razorpay_webhook(
     db: AsyncSession = Depends(get_session),
     settings: Settings = Depends(current_settings),
 ) -> dict[str, str]:
-    """`payment.authorized` (captured here: the account doesn't auto-capture) or
-    `payment.captured` → the same idempotent `mark_paid` as verify; event ids are deduped, so a
-    replay is a no-op. `payment.failed` changes nothing (the order expires at 15 min)."""
+    """`payment.authorized` / `payment.captured` → the same `orders.take_payment` as verify (it
+    captures only the order's own payment, and never keeps any other); `refund.failed` → the row
+    goes back to `failed` for a retry. Event ids are deduped, so a replay is a no-op, and an event
+    about a payment already settled answers 200 (Razorpay retries anything else and can disable the
+    hook). `payment.failed` changes nothing (the order expires at 15 min)."""
     if settings.razorpay_webhook_secret is None:
         raise ApiError(503, "payments_off", "Webhook not configured")
     body = await request.body()
@@ -63,14 +65,18 @@ async def razorpay_webhook(
         order = (
             await db.execute(select(Order).where(Order.razorpay_order_id == rp_order))
         ).scalar_one_or_none()
-        if order is None or payment.get("amount") not in (None, order.total_paise):
-            log.warning("payment %s matches no order total", payment.get("id"))
+        amount = payment.get("amount")
+        if order is None or not payment.get("id") or amount not in (None, order.total_paise):
+            log.warning("payment %s matches no order and total", payment.get("id"))
         else:
-            if kind == "payment.authorized":
-                await razorpay.capture(settings, payment.get("id", ""), order.total_paise)
-            paid = await orders.mark_paid(db, order.id, payment.get("id", ""))
+            paid = await orders.take_payment(
+                db, settings, order.id, payment["id"], captured=kind == "payment.captured"
+            )
             await db.commit()
             if paid is not None and paid.status == OrderStatus.expired:
                 await refunds.send(db, settings, paid.id)
+    elif kind == "refund.failed":
+        entity = data.get("payload", {}).get("refund", {}).get("entity", {})
+        await refunds.failed(db, str(entity.get("id", "")))
     await db.commit()
     return {"status": "ok"}
