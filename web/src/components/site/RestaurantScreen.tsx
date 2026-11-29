@@ -7,7 +7,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
-import { api, errorMessage, type Me, type MenuItem, type RestaurantCard, type RestaurantOut } from "@/lib/api";
+import { api, errorMessage, type GroupView, type Me, type MenuItem, type RestaurantCard, type RestaurantOut } from "@/lib/api";
 import { add, count, qtyOf, saveCart, setQty, subtotal, useCart, type Cart } from "@/lib/cart";
 import { etaLabel, inr, km } from "@/lib/format";
 import { usePin } from "@/lib/pin";
@@ -166,7 +166,7 @@ export function RestaurantScreen({ restaurant: r }: { restaurant: RestaurantOut 
   );
 }
 
-function DishRow({
+export function DishRow({
   item,
   qty,
   disabled,
@@ -207,6 +207,45 @@ function DishRow({
           +
         </button>
       )}
+    </div>
+  );
+}
+
+/** v4: the cart becomes a shared one on a link, delivered to the pin; a guest is signed in as the
+ * demo customer first (one tap, like checkout). */
+function OrderTogether({ cart }: { cart: Cart }) {
+  const router = useRouter();
+  const pin = usePin();
+  const me = useMe();
+  const [busy, setBusy] = useState(false);
+  const start = async () => {
+    setBusy(true);
+    try {
+      if (!me) setMe(await api<Me>("/auth/demo", { body: { as: "customer" } }));
+      const g = await api<GroupView>("/groups", {
+        body: {
+          restaurant_id: cart.restaurant.id,
+          address_line: pin.line.trim().length >= 3 ? pin.line : pin.label,
+          lat: pin.lat,
+          lng: pin.lng,
+          items: cart.lines.map((l) => ({ id: l.id, qty: l.qty })),
+        },
+      });
+      saveCart(null); // the lines live in the group now
+      router.push(`/o/${g.code}?new=1`);
+    } catch (err) {
+      toast("Couldn't start a group order", errorMessage(err));
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="tile sky" style={{ display: "grid", gap: 8 }}>
+      <p style={{ fontSize: 13 }}>
+        <b>Ordering for a few people?</b> Share one link: everyone adds from their own phone, you pay once.
+      </p>
+      <button className="btn" onClick={start} disabled={busy}>
+        {busy ? "Making a link…" : "Order together"}
+      </button>
     </div>
   );
 }
@@ -300,6 +339,7 @@ function CartSheet({ cart, card, onClose, onCheckout }: { cart: Cart; card: Rest
             </button>
             <button className="btn" onClick={onCheckout} disabled={!card.orderable}>Checkout →</button>
           </div>
+          {card.orderable && <OrderTogether cart={cart} />}
           {me === null && card.orderable && <DemoCheckout />}
         </div>
       </div>

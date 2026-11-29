@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import notify
 from app.core.db import session_factory
-from app.services import auth, limits
+from app.services import auth, groups, limits
 from app.services import stream as stream_service
 
 # shortcut: caps how often one browser session opens a scope's stream (a reconnect is every 280 s),
@@ -22,6 +22,13 @@ HEADERS = {
 }
 
 
+async def limit_opens(request: Request, db: AsyncSession, kind: str) -> None:
+    """Per browser: its session, else its group-member cookie (v4), else its address."""
+    who = request.cookies.get(auth.COOKIE) or request.cookies.get(groups.COOKIE)
+    who = who or limits.client_ip(request, request.app.state.settings)
+    await limits.hit(db, f"stream:{kind}:{auth.hash_token(who)[:16]}", OPENS_PER_MIN)
+
+
 async def respond(
     request: Request,
     db: AsyncSession,
@@ -29,8 +36,7 @@ async def respond(
     since: str | None,
     on_tick: Callable | None = None,
 ) -> StreamingResponse:
-    session = auth.hash_token(request.cookies.get(auth.COOKIE, ""))[:16]
-    await limits.hit(db, f"stream:{scope.kind}:{session}", OPENS_PER_MIN)
+    await limit_opens(request, db, scope.kind)
     await db.close()  # the stream opens its own short session per tick
     cursor = stream_service.parse_cursor(request.headers.get("last-event-id") or since)
     is_disconnected: Callable[[], Awaitable[bool]] = request.is_disconnected

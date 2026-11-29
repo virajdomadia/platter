@@ -29,6 +29,8 @@ export type AdminMap = Schemas["AdminMap"];
 export type AdminOrder = Schemas["AdminOrder"];
 export type AdminRider = Schemas["AdminRider"];
 export type PaymentsConfig = Schemas["PaymentsConfig"];
+export type GroupView = Schemas["GroupView"];
+export type GroupLine = Schemas["GroupLine"];
 export type OrderStatus = OrderOut["status"];
 export type Role = Me["role"];
 

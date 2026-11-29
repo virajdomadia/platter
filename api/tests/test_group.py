@@ -1,0 +1,209 @@
+"""v4 test_group: Order together, one link and many phones (03 R4-1, R4-2).
+
+U1: a 128-bit link; joining with a name sets the `pl_grp` cookie; lines are added under the
+member's name and reach the other phone's stream; a member can't remove someone else's line; only
+the host is told it can check out; unknown codes are 404 and the per-IP limiter trips.
+"""
+
+import datetime as dt
+import json
+import secrets
+
+import pytest
+from httpx import AsyncClient
+
+from app.core import clock
+from app.services import groups
+from tests.conftest import KORAMANGALA_5TH, item_ids, login, make_client, restaurant
+
+pytestmark = pytest.mark.db
+HOST = "ananya@platter.demo"
+
+
+async def start(db, client: AsyncClient, slug: str = "dosa-camp", qty: int = 1) -> dict:  # type: ignore[no-untyped-def]
+    """The host (signed in) starts a group from a one-dish cart."""
+    await login(client, db, HOST)
+    r = await restaurant(db, slug)
+    first = (await item_ids(db, r, 1))[0]
+    res = await client.post(
+        "/groups",
+        json={
+            "restaurant_id": str(r.id),
+            "address_line": "1st Cross, Koramangala 5th Block",
+            "lat": KORAMANGALA_5TH[0],
+            "lng": KORAMANGALA_5TH[1],
+            "items": [{"id": str(first), "qty": qty}],
+        },
+    )
+    assert res.status_code == 201, res.text
+    return res.json()
+
+
+async def friend(app, code: str, name: str = "Rahul") -> AsyncClient:  # type: ignore[no-untyped-def]
+    c = await make_client(app)
+    res = await c.post(f"/groups/{code}/join", json={"name": name})
+    assert res.status_code == 200, res.text
+    return c
+
+
+async def add(c: AsyncClient, code: str, item_id, delta: int = 1):  # type: ignore[no-untyped-def]
+    return await c.post(
+        f"/groups/{code}/items", json={"menu_item_id": str(item_id), "qty_delta": delta}
+    )
+
+
+async def _take(gen, n: int):  # type: ignore[no-untyped-def]
+    for _ in range(n):
+        yield await anext(gen)
+
+
+async def test_the_link_is_128_bits_and_the_host_is_in_it(world, client):
+    view = await start(world, client)
+    assert len(view["code"]) == 22  # token_urlsafe(16): 16 random bytes
+    assert view["status"] == "open" and view["is_host"] is True
+    assert view["me"]["name"] == "Ananya"
+    assert [(i["member_name"], i["qty"], i["mine"]) for i in view["items"]] == [("Ananya", 1, True)]
+    assert view["restaurant"]["slug"] == "dosa-camp"
+
+
+async def test_a_friend_joins_once_and_adds_under_their_name(world, client, app):
+    db = world
+    view = await start(db, client)
+    code = view["code"]
+    b = await friend(app, code)
+    seen = (await b.get(f"/groups/{code}")).json()
+    assert seen["is_host"] is False and seen["me"]["name"] == "Rahul"
+    assert "pl_grp" in b.cookies
+    dish = (await item_ids(db, await restaurant(db, "dosa-camp"), 2))[1]
+    res = await add(b, code, dish, 2)
+    assert res.status_code == 200, res.text
+    host_view = (await client.get(f"/groups/{code}")).json()
+    lines = sorted((i["member_name"], i["qty"], i["mine"]) for i in host_view["items"])
+    assert lines == [("Ananya", 1, True), ("Rahul", 2, False)]
+    assert host_view["members"] == ["Ananya", "Rahul"]
+    # joining again (a reload) keeps the same member, and a taken name is refused
+    again = await b.post(f"/groups/{code}/join", json={"name": "Rahul"})
+    assert again.status_code == 200 and again.json()["me"]["id"] == seen["me"]["id"]
+    c = await make_client(app)
+    taken = await c.post(f"/groups/{code}/join", json={"name": "  ananya "})
+    assert taken.status_code == 409 and taken.json()["error"]["code"] == "name_taken"
+    # a stranger who hasn't joined can look, not add
+    looker = await c.get(f"/groups/{code}")
+    assert looker.status_code == 200 and looker.json()["me"] is None
+    assert (await add(c, code, dish)).status_code == 403
+    for x in (b, c):
+        await x.aclose()
+
+
+async def test_an_item_added_on_phone_b_reaches_phone_a_within_2s(world, client, app, factory):
+    db = world
+    view = await start(db, client)
+    code = view["code"]
+    b = await friend(app, code, "Priya")
+    g = await groups.by_code(db, code)
+    dish = (await item_ids(db, await restaurant(db, "dosa-camp"), 3))[2]
+    late = await make_client(app)  # opens the stream before joining, joins while it runs
+
+    async def never() -> bool:
+        return False
+
+    slept = {"s": 0.0}
+
+    async def sleep(seconds: float) -> None:
+        slept["s"] += seconds
+
+    gen = groups.stream(
+        factory, g.id, b.cookies.get("pl_grp"), None, is_disconnected=never, sleep=sleep
+    )
+    frames = []
+    async for raw in gen:
+        if raw.startswith("retry"):
+            continue
+        frames.append(raw)
+        if len(frames) == 1:  # the snapshot is on screen; now phone B adds a dish
+            assert (await add(b, code, dish)).status_code == 200
+            mark = slept["s"]
+        elif "Priya" in raw:
+            break
+    await gen.aclose()
+    data = json.loads(frames[-1].split("data: ", 1)[1])
+    assert frames[-1].startswith("id: g") and "event: group" in frames[-1]
+    assert ("Priya", 1, True) in [(i["member_name"], i["qty"], i["mine"]) for i in data["items"]]
+    assert slept["s"] - mark <= 2  # at most two 1-s ticks after the add
+    # the phone that joined after opening its stream is told it is in, without reconnecting
+    assert (await late.get(f"/groups/{code}")).status_code == 200  # the first look sets the token
+    late_gen = groups.stream(
+        factory, g.id, late.cookies.get("pl_grp"), None, is_disconnected=never, sleep=sleep
+    )
+    assert '"me":null' in [raw async for raw in _take(late_gen, 2)][-1]
+    assert (await late.post(f"/groups/{code}/join", json={"name": "Kabir"})).status_code == 200
+    async for raw in late_gen:
+        if "event: group" in raw and '"name":"Kabir"' in raw:
+            break
+    await late_gen.aclose()
+    for c in (b, late):
+        await c.aclose()
+
+
+async def test_b_cannot_remove_a_line_of_a_but_the_host_can_remove_anything(world, client, app):
+    db = world
+    view = await start(db, client)
+    code = view["code"]
+    host_line = view["items"][0]["id"]
+    b = await friend(app, code)
+    dish = (await item_ids(db, await restaurant(db, "dosa-camp"), 2))[1]
+    b_line = next(i["id"] for i in (await add(b, code, dish)).json()["items"] if i["mine"])
+    refused = await b.delete(f"/groups/{code}/items/{host_line}")
+    assert refused.status_code == 403
+    assert (await b.delete(f"/groups/{code}/items/{b_line}")).status_code == 200
+    b_line = next(i["id"] for i in (await add(b, code, dish)).json()["items"] if i["mine"])
+    gone = await client.delete(f"/groups/{code}/items/{b_line}")
+    assert gone.status_code == 200
+    assert [i["member_name"] for i in gone.json()["items"]] == ["Ananya"]
+    await b.aclose()
+
+
+async def test_only_the_host_is_offered_checkout(world, client, app):
+    view = await start(world, client)
+    b = await friend(app, view["code"])
+    assert view["is_host"] is True
+    assert (await b.get(f"/groups/{view['code']}")).json()["is_host"] is False
+    await b.aclose()
+
+
+async def test_a_thousand_random_codes_are_404_and_the_limiter_trips(world, client):
+    await start(world, client)
+    seen = {404: 0, 429: 0}
+    for _ in range(1000):
+        res = await client.get(f"/groups/{secrets.token_urlsafe(16)}")
+        seen[res.status_code] += 1  # anything else (a 200) would be a KeyError
+    assert seen[404] == groups.LOOKUPS_PER_MIN
+    assert seen[429] == 1000 - groups.LOOKUPS_PER_MIN
+    # a minute later the same visitor can look again
+    clock.advance(61)
+    assert (await client.get("/groups/not-a-real-code")).status_code == 404
+
+
+async def test_a_group_needs_an_open_kitchen_in_range(world, client, app):
+    db = world
+    await login(client, db, HOST)
+    r = await restaurant(db, "dosa-camp")
+    far = await client.post(
+        "/groups",
+        json={"restaurant_id": str(r.id), "address_line": "Whitefield", "lat": 12.97, "lng": 77.75},
+    )
+    assert far.status_code == 422 and far.json()["error"]["code"] == "out_of_range"
+    clock.set_fake(dt.datetime(2026, 11, 25, 22, 0, tzinfo=dt.UTC))  # 03:30 in Bengaluru
+    shut = await client.post(
+        "/groups",
+        json={
+            "restaurant_id": str(r.id),
+            "address_line": "5th Block",
+            "lat": 12.9352,
+            "lng": 77.6195,
+        },
+    )
+    assert shut.status_code == 422 and shut.json()["error"]["code"] == "restaurant_closed"
+    anon = await make_client(app)
+    assert (await anon.post("/groups", json={})).status_code in (401, 422)
+    await anon.aclose()

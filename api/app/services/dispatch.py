@@ -619,8 +619,8 @@ async def forget_rider(db: AsyncSession, user_id: uuid.UUID) -> None:
 async def prune(db: AsyncSession, days: int = TRAIL_DAYS) -> int:
     """Lazy retention, run on every demo login (nothing can read these rows without one) and by
     `scripts/prune_track`: a real rider's fix once it is no longer live, trails of orders closed
-    more than `days` ago, spent rate-limit windows, `rider_ops` older than 2 days. Returns the
-    trail points deleted."""
+    more than `days` ago, spent rate-limit windows, `rider_ops` older than 2 days, group carts idle
+    for 3 days. Returns the trail points deleted."""
     now = clock.now()
     await db.execute(
         text(
@@ -636,6 +636,10 @@ async def prune(db: AsyncSession, days: int = TRAIL_DAYS) -> int:
     await db.execute(  # stored replies of taps long since replayed
         text("delete from rider_ops where created_at < :old"),
         {"old": now - dt.timedelta(days=2)},
+    )
+    await db.execute(  # v4: group carts (and their member names) days after their last use
+        text("delete from groups where last_change_at < :old"),
+        {"old": now - dt.timedelta(days=3)},
     )
     trail = await db.execute(
         text(
