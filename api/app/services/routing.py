@@ -193,17 +193,32 @@ def head(points: list[LatLng], distance: float) -> list[LatLng]:
     return [p for p, c in zip(points, cum, strict=True) if c < distance] + [end]
 
 
+def _cut(stops: list[dict], cum: list[float]) -> float:
+    return min(cum[-1], max(s["at_m"] for s in stops) + PAST_DOOR_M)
+
+
 def own_part(polyline: str, stops: list[dict] | None) -> str:
     """What a stack's second customer sees: the polyline from a little past the last earlier door
-    (so its first vertex isn't that door). shortcut: the rider's live marker still pauses there,
-    as in any batched delivery app; hide positions near it if that ever matters."""
+    (so its first vertex isn't that door)."""
     if not stops:
         return polyline
     points = decode(polyline)
     cum = cumulative(points)
-    cut = min(cum[-1], max(s["at_m"] for s in stops) + PAST_DOOR_M)
+    cut = _cut(stops, cum)
     start, _ = point_at(points, cum, cut)
     return encode([start] + [p for p, c in zip(points, cum, strict=True) if c > cut])
+
+
+def before_own_part(polyline: str, stops: list[dict] | None, ps: list[LatLng]) -> list[bool]:
+    """For each point: is it on the stretch a stack's second customer never sees (before
+    `own_part` starts)? Its rider marker and trail are hidden there, so nothing on its map leads
+    to the earlier door."""
+    if not stops:
+        return [False] * len(ps)
+    points = decode(polyline)
+    cum = cumulative(points)
+    cut = _cut(stops, cum)
+    return [project(points, cum, p) < cut for p in ps]
 
 
 async def route_stops(start: LatLng, stops: list[LatLng]) -> list[Route]:

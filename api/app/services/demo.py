@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core import clock
 from app.models import (
     ACTIVE_STATUSES,
+    EtaLog,
     LegKind,
     MenuItem,
     Order,
@@ -142,12 +143,16 @@ async def nearest_free_sim(db: AsyncSession, restaurant: Restaurant) -> Rider | 
 
 
 async def _shift(db: AsyncSession, order: Order, times: dict[str, dt.datetime]) -> None:
-    """Move an order's timeline into the past: status columns and their events."""
+    """Move an order's timeline into the past: status columns, their events and the promises
+    logged as they began (or the ETA error would count the shift)."""
     for status, at in times.items():
         setattr(order, f"{status}_at", at)
         for ev in events.pending(db):
             if ev.order_id == order.id and ev.kind == status:
                 ev.at = at
+        await db.execute(
+            update(EtaLog).where(EtaLog.order_id == order.id, EtaLog.phase == status).values(at=at)
+        )
     order.created_at = times.get("placed", order.created_at)
     await db.flush()
 

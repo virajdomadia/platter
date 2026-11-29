@@ -104,6 +104,15 @@ async def rider_fix(
     )
 
 
+def hidden_from_customer(leg: RiderLeg | None, fix: s.RiderFix | None) -> bool:
+    """A stack's second customer never sees the rider on the way to (or at) the earlier door."""
+    return (
+        fix is not None
+        and leg is not None
+        and routing.before_own_part(leg.polyline, leg.stops, [(fix.lat, fix.lng)])[0]
+    )
+
+
 async def eta_for(
     db: AsyncSession,
     order: Order,
@@ -207,7 +216,7 @@ async def order_out(db: AsyncSession, order: Order) -> s.OrderOut:
         (
             await db.execute(
                 text(
-                    "select ST_Y(loc::geometry), ST_X(loc::geometry) from rider_track"
+                    "select ST_Y(loc::geometry), ST_X(loc::geometry), at from rider_track"
                     " where order_id = :o and rider_id = :r order by at desc limit 400"
                 ),
                 {"o": order.id, "r": order.rider_id},
@@ -216,6 +225,19 @@ async def order_out(db: AsyncSession, order: Order) -> s.OrderOut:
         if rider
         else []
     )
+    # A stack's second customer: no trail on the stretch to the earlier door either.
+    stacked = next((lg for lg in legs if lg.stops), None)
+    points = [(float(a), float(b), at) for a, b, at in reversed(trail_rows)]
+    hide = (
+        routing.before_own_part(stacked.polyline, stacked.stops, [p[:2] for p in points])
+        if stacked
+        else [False] * len(points)
+    )
+    trail = [
+        [a, b]
+        for (a, b, at), h in zip(points, hide, strict=True)
+        if not (h and stacked and at >= stacked.started_at)
+    ]
     rlat, rlng = latlng(restaurant.loc)
     dlat, dlng = latlng(order.drop_loc)
     timestamps = {
@@ -260,13 +282,13 @@ async def order_out(db: AsyncSession, order: Order) -> s.OrderOut:
         )
         if rider
         else None,
-        rider_position=fix,
+        rider_position=None if hidden_from_customer(leg, fix) else fix,
         legs=[
             route_out(lg, customer=True)
             for lg in legs
             if lg.ended_at is None or lg.kind == LegKind.to_customer
         ],
-        trail=[[float(a), float(b)] for a, b in reversed(trail_rows)],
+        trail=trail,
         eta=await eta_for(db, order, restaurant, leg, fix),
         events=[
             s.StatusEventOut(

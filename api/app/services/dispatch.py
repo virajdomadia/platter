@@ -452,8 +452,9 @@ async def set_status(db: AsyncSession, rider_id: uuid.UUID, status: RiderStatus)
 
 async def try_stack(db: AsyncSession, order: Order) -> Rider | None:
     """Inside the caller's transaction with `order` locked: give it to a rider already carrying
-    exactly one order from the same kitchen (same side of the demo partition), not yet picked up,
-    accepted in the last 5 minutes, whose drop line passes within 1.5 km of this drop."""
+    exactly one order from the same kitchen (same side of the demo partition), still cooking (a
+    ready one would wait out the partner's whole prep), accepted in the last 5 minutes, whose drop
+    line passes within 1.5 km of this drop."""
     if order.rider_id is not None or order.status not in WAITING:
         return None
     row = (
@@ -464,7 +465,7 @@ async def try_stack(db: AsyncSession, order: Order) -> Rider | None:
                 join riders r on r.id = o.rider_id
                 join restaurants k on k.id = o.restaurant_id
                 where o.restaurant_id = :rest and o.id <> :me and o.is_demo = :demo
-                  and o.status in ('accepted', 'preparing', 'ready') and o.stack_seq is null
+                  and o.status in ('accepted', 'preparing') and o.stack_seq is null
                   and o.accepted_at > :recent and r.status = 'busy'
                   and not exists (select 1 from orders x where x.rider_id = o.rider_id
                                   and x.id <> o.id and x.status in
@@ -618,7 +619,8 @@ async def forget_rider(db: AsyncSession, user_id: uuid.UUID) -> None:
 async def prune(db: AsyncSession, days: int = TRAIL_DAYS) -> int:
     """Lazy retention, run on every demo login (nothing can read these rows without one) and by
     `scripts/prune_track`: a real rider's fix once it is no longer live, trails of orders closed
-    more than `days` ago, spent rate-limit windows. Returns the trail points deleted."""
+    more than `days` ago, spent rate-limit windows, `rider_ops` older than 2 days. Returns the
+    trail points deleted."""
     now = clock.now()
     await db.execute(
         text(
@@ -630,6 +632,10 @@ async def prune(db: AsyncSession, days: int = TRAIL_DAYS) -> int:
     await db.execute(
         text("delete from rate_limits where window_start < :old"),
         {"old": now - dt.timedelta(hours=1)},
+    )
+    await db.execute(  # stored replies of taps long since replayed
+        text("delete from rider_ops where created_at < :old"),
+        {"old": now - dt.timedelta(days=2)},
     )
     trail = await db.execute(
         text(
