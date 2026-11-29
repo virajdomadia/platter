@@ -207,3 +207,112 @@ async def test_a_group_needs_an_open_kitchen_in_range(world, client, app):
     anon = await make_client(app)
     assert (await anon.post("/groups", json={})).status_code in (401, 422)
     await anon.aclose()
+
+
+# --- U2: many phones at once, availability, expiry ----------------------------------------------
+
+
+async def test_two_phones_adding_the_same_dish_10x_at_once_get_20(world, client, app):
+    import asyncio
+
+    from sqlalchemy import text
+
+    db = world
+    view = await start(db, client)
+    code = view["code"]
+    b = await friend(app, code)
+    c = await friend(app, code, "Meera")
+    dish = (await item_ids(db, await restaurant(db, "dosa-camp"), 2))[1]
+    results = await asyncio.gather(*[add(p, code, dish) for _ in range(10) for p in (b, c)])
+    assert [r.status_code for r in results] == [200] * 20
+    total = (
+        await db.execute(
+            text("select sum(qty) from group_items where menu_item_id = :i"), {"i": dish}
+        )
+    ).scalar_one()
+    assert total == 20
+    events = (
+        await db.execute(
+            text(
+                "select count(*) from group_events where kind in ('item_added', 'item_qty')"
+                " and payload->>'member_id' is not null"
+            )
+        )
+    ).scalar_one()
+    assert events == 20
+    # both phones read the same cart
+    seen_b = (await b.get(f"/groups/{code}")).json()["items"]
+    seen_c = (await c.get(f"/groups/{code}")).json()["items"]
+    strip = lambda items: [(i["id"], i["member_name"], i["qty"]) for i in items]  # noqa: E731
+    assert strip(seen_b) == strip(seen_c)
+    assert sorted(i["qty"] for i in seen_b if i["menu_item_id"] == str(dish)) == [10, 10]
+    for x in (b, c):
+        await x.aclose()
+
+
+async def test_a_dish_switched_off_is_struck_for_everyone_and_cant_be_added(world, client, app):
+    from sqlalchemy import text
+
+    db = world
+    view = await start(db, client)
+    code = view["code"]
+    b = await friend(app, code)
+    dish = view["items"][0]["menu_item_id"]
+    owner = "owner.dosa-camp@platter.demo"
+    await db.execute(text("update users set is_demo = false where email = :e"), {"e": owner})
+    await db.commit()
+    kitchen = await make_client(app)
+    await login(kitchen, db, owner)
+    off = await kitchen.patch(f"/restaurant/items/{dish}", json={"is_available": False})
+    assert off.status_code == 200, off.text
+    for phone in (client, b):
+        line = (await phone.get(f"/groups/{code}")).json()["items"][0]
+        assert line["available"] is False
+    refused = await add(b, code, dish)
+    assert refused.status_code == 422 and refused.json()["error"]["code"] == "item_unavailable"
+    kinds = (await db.execute(text("select kind from group_events order by seq"))).scalars().all()
+    assert "item_unavailable" in kinds
+    shut = await kitchen.patch("/restaurant", json={"is_open": False})
+    assert shut.status_code == 200
+    assert (await b.get(f"/groups/{code}")).json()["restaurant"]["open"] is False
+    kinds = (await db.execute(text("select kind from group_events order by seq"))).scalars().all()
+    assert kinds[-1] == "restaurant_closed"
+    for x in (b, kitchen):
+        await x.aclose()
+
+
+async def test_61_minutes_idle_expires_the_cart(world, client, app):
+    db = world
+    view = await start(db, client)
+    code = view["code"]
+    b = await friend(app, code)
+    dish = view["items"][0]["menu_item_id"]
+    clock.advance(59 * 60)
+    assert (await add(b, code, dish)).status_code == 200  # a change resets the idle hour
+    clock.advance(61 * 60)
+    late = await add(b, code, dish)
+    assert late.status_code == 410 and late.json()["error"]["code"] == "expired"
+    for phone in (client, b):
+        assert (await phone.get(f"/groups/{code}")).json()["status"] == "expired"
+    await b.aclose()
+
+
+async def test_a_busy_cart_still_closes_3_hours_after_it_started(world, client):
+    view = await start(world, client)
+    code, dish = view["code"], view["items"][0]["menu_item_id"]
+    for _ in range(3):
+        clock.advance(55 * 60)
+        assert (await add(client, code, dish)).status_code == 200
+    clock.advance(16 * 60)  # 3 h 01 min after it was made, 16 min after the last change
+    assert (await add(client, code, dish)).status_code == 410
+
+
+async def test_stop_sharing_makes_the_link_a_404_and_only_the_host_can(world, client, app):
+    view = await start(world, client)
+    code = view["code"]
+    b = await friend(app, code)
+    assert (await b.delete(f"/groups/{code}")).status_code == 403
+    assert (await client.delete(f"/groups/{code}")).status_code == 204
+    for phone in (client, b):
+        assert (await phone.get(f"/groups/{code}")).status_code == 404
+    await b.aclose()

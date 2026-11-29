@@ -149,6 +149,16 @@ async def remove_item(
     return await groups.view(db, g, who)
 
 
+@router.delete("/{code}", status_code=204)
+async def stop_sharing(
+    g: Group = Depends(found),
+    who: groups.Viewer = Depends(viewer),
+    db: AsyncSession = Depends(get_session),
+) -> None:
+    await groups.revoke(db, g, who)
+    await db.commit()
+
+
 @router.get("/{code}/events", response_class=StreamingResponse)
 async def events(
     request: Request,

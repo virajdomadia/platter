@@ -320,7 +320,8 @@ export interface paths {
         get: operations["read_groups__code__get"];
         put?: never;
         post?: never;
-        delete?: never;
+        /** Stop Sharing */
+        delete: operations["stop_sharing_groups__code__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -2965,6 +2966,35 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["GroupView"];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    stop_sharing_groups__code__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                code: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {
