@@ -385,6 +385,21 @@
       "title": "Name",
       "type": "string"
      },
+     "source": {
+      "anyOf": [
+       {
+        "enum": [
+         "sim",
+         "pwa"
+        ],
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Source"
+     },
      "status": {
       "enum": [
        "offline",
@@ -2040,6 +2055,12 @@
       "minimum": -180.0,
       "title": "Lng",
       "type": "number"
+     },
+     "source": {
+      "const": "pwa",
+      "default": "pwa",
+      "title": "Source",
+      "type": "string"
      },
      "speed_mps": {
       "anyOf": [
@@ -5872,7 +5893,7 @@
   },
   "/rider/orders/{order_id}/transition": {
    "post": {
-    "description": "Picked up (only once the kitchen marked it ready) / Delivered. Returns the next job, if a\nwaiting order was handed to this rider on delivery.",
+    "description": "Picked up (only once the kitchen marked it ready) / Delivered. Returns the next job, if a\nwaiting order was handed to this rider on delivery.\n\nv3 `Idempotency-Key` (the offline queue's replays): the first request with a key writes a\n`rider_ops` row with its answer in the transition's own transaction; the same key again gets\nthat answer back with no second transition or event. A key is one tap: reused for another\norder or step it is a 422. A tap made stale by a reassign is a 409 `reassigned`.",
     "operationId": "transition_rider_orders__order_id__transition_post",
     "parameters": [
      {
@@ -5883,6 +5904,24 @@
        "format": "uuid",
        "title": "Order Id",
        "type": "string"
+      }
+     },
+     {
+      "in": "header",
+      "name": "idempotency-key",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "maxLength": 100,
+         "minLength": 8,
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Idempotency-Key"
       }
      }
     ],

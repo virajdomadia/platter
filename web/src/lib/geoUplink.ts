@@ -1,6 +1,6 @@
 // The rider phone's GPS uplink (R7, 04 §3): watchPosition → POST /rider/position, throttled to one
-// fix every 3 s or every 5 m moved (whichever comes first, never more than once a second), with a
-// screen wake lock so the phone doesn't sleep mid-delivery.
+// fix every 3 s or every 5 m moved (whichever comes first, never more than once a second). The
+// screen wake lock that keeps it flowing lives in `useWakeLock` (v3: held during a job).
 //
 // Relay mode: a reviewer outside Bengaluru can still run the two-phone demo. If the first fix is
 // more than 30 km from the seeded area, every fix is replayed as an offset from an anchor in
@@ -50,7 +50,6 @@ export function useGeoUplink(enabled: boolean, anchor: LatLng | null): Uplink {
     let lastSentAt = 0;
     let lastSentPos: LatLng | null = null;
     let inFlight = false;
-    let lock: WakeLockSentinel | null = null;
 
     setState((s) => ({ ...s, status: "asking", error: undefined }));
 
@@ -67,6 +66,7 @@ export function useGeoUplink(enabled: boolean, anchor: LatLng | null): Uplink {
             ...(fix.heading !== null ? { heading: fix.heading } : {}),
             ...(fix.speed !== null ? { speed_mps: fix.speed } : {}),
             at: new Date(fix.at).toISOString(),
+            source: "pwa",
           },
         });
         if (!cancelled) setState((s) => ({ ...s, sent: s.sent + 1, error: undefined }));
@@ -136,31 +136,10 @@ export function useGeoUplink(enabled: boolean, anchor: LatLng | null): Uplink {
       }
     }, 1000);
 
-    const acquire = async () => {
-      try {
-        if ("wakeLock" in navigator && document.visibilityState === "visible" && !lock) {
-          lock = await navigator.wakeLock.request("screen");
-          lock.addEventListener("release", () => {
-            lock = null;
-          });
-          if (cancelled) void lock.release();
-        }
-      } catch {
-        // low battery or not allowed — sharing still works, the screen may just sleep
-      }
-    };
-    const onVisible = () => {
-      if (document.visibilityState === "visible") void acquire();
-    };
-    void acquire();
-    document.addEventListener("visibilitychange", onVisible);
-
     return () => {
       cancelled = true;
       navigator.geolocation.clearWatch(watch);
       window.clearInterval(heartbeat);
-      document.removeEventListener("visibilitychange", onVisible);
-      if (lock) void lock.release().catch(() => undefined);
     };
   }, [enabled]);
 
@@ -186,4 +165,56 @@ export function useShareToggle(): [boolean, (on: boolean) => void] {
     }
   }, []);
   return [on, set];
+}
+
+export type WakeState = "off" | "on" | "unsupported" | "denied";
+
+/** v3: keeps the screen on while `active` (a job in hand), so the browser keeps the GPS and the
+ * uplink running. Re-acquired when the tab comes back (the browser drops the lock on hide). Where
+ * the Wake Lock API is missing or refused, says so: the rider keeps the screen on by hand. A web
+ * app can't share GPS with the screen locked; that needs a native app. */
+export function useWakeLock(active: boolean): WakeState {
+  const [state, setState] = useState<WakeState>("off");
+  useEffect(() => {
+    if (!active) {
+      setState("off");
+      return;
+    }
+    if (typeof navigator === "undefined" || !("wakeLock" in navigator)) {
+      setState("unsupported");
+      return;
+    }
+    let lock: WakeLockSentinel | null = null;
+    let cancelled = false;
+    let asking = false;
+    const acquire = async () => {
+      if (lock || asking || document.visibilityState !== "visible") return;
+      asking = true; // one request at a time, so no second lock goes untracked
+      try {
+        lock = await navigator.wakeLock.request("screen");
+        if (cancelled) {
+          void lock.release();
+          return;
+        }
+        setState("on");
+        lock.addEventListener("release", () => {
+          lock = null;
+          if (!cancelled) setState("off");
+        });
+      } catch {
+        if (!cancelled) setState("denied"); // low battery saver, or the browser said no
+      } finally {
+        asking = false;
+      }
+    };
+    const onVisible = () => void acquire();
+    void acquire();
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      cancelled = true;
+      document.removeEventListener("visibilitychange", onVisible);
+      if (lock) void lock.release().catch(() => undefined);
+    };
+  }, [active]);
+  return state;
 }

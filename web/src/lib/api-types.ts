@@ -925,6 +925,11 @@ export interface paths {
          * Transition
          * @description Picked up (only once the kitchen marked it ready) / Delivered. Returns the next job, if a
          *     waiting order was handed to this rider on delivery.
+         *
+         *     v3 `Idempotency-Key` (the offline queue's replays): the first request with a key writes a
+         *     `rider_ops` row with its answer in the transition's own transaction; the same key again gets
+         *     that answer back with no second transition or event. A key is one tap: reused for another
+         *     order or step it is a 422. A tap made stale by a reassign is a 409 `reassigned`.
          */
         post: operations["transition_rider_orders__order_id__transition_post"];
         delete?: never;
@@ -1113,6 +1118,8 @@ export interface components {
             lng: number | null;
             /** Name */
             name: string;
+            /** Source */
+            source?: ("sim" | "pwa") | null;
             /**
              * Status
              * @enum {string}
@@ -1639,6 +1646,12 @@ export interface components {
             lat: number;
             /** Lng */
             lng: number;
+            /**
+             * Source
+             * @default pwa
+             * @constant
+             */
+            source: "pwa";
             /** Speed Mps */
             speed_mps?: number | null;
         };
@@ -3752,7 +3765,9 @@ export interface operations {
     transition_rider_orders__order_id__transition_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "idempotency-key"?: string | null;
+            };
             path: {
                 order_id: string;
             };

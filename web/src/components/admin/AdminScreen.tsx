@@ -175,9 +175,10 @@ function Board({
         lng: r.lng,
         heading: r.heading,
         color: RIDER_COLOR[r.status],
-        sim: r.is_sim,
+        sim: (r.source ?? (r.is_sim ? "sim" : null)) === "sim",
+        pwa: r.source === "pwa",
         busy: r.status === "busy",
-        title: `${r.name} · ${r.is_sim ? "simulated" : "real (phone)"}${r.current_order ? ` · ${r.current_order}` : ""}`,
+        title: `${r.name} · ${r.source === "pwa" ? "phone GPS (web app)" : r.is_sim ? "simulated" : "real (phone)"}${r.current_order ? ` · ${r.current_order}` : ""}`,
         onClick: () => onSelect("rider", r.id),
       });
     }
@@ -266,7 +267,7 @@ function Board({
               <i style={{ background: RIDER_COLOR.offline }} />
               offline
             </span>
-            <span className="muted">dashed ring = simulated rider · solid = a real phone sharing GPS</span>
+            <span className="muted">dashed ring = simulated rider · solid green ring + GPS = a real phone sharing its own GPS</span>
             <span>
               <i style={{ background: "#FF7A59", borderRadius: 2 }} />
               two orders, one rider

@@ -2,7 +2,7 @@
 
 **Hot food, tracked to your door.** A four-sided food-delivery platform for one Bengaluru neighbourhood (Koramangala + HSR Layout): customers order from kitchens that can actually reach them, restaurants run a live order board, riders get dispatched and share their GPS from a phone, and an admin sees every order and rider on one map — and the rider moves on the customer's map in real time.
 
-> Status: **v1 Kitchen and v2 Rush built** (milestones 1.0–1.2, 2.0–2.1); **v3 Fleet** 3.0 (smarter dispatch) in review. One of six portfolio projects by [Viraj Domadia](https://virajdomadia.com). Live: https://platter.virajdomadia.com (Web Push needs the VAPID keys set on the API; without them it stays off).
+> Status: **v1 Kitchen and v2 Rush built** (milestones 1.0–1.2, 2.0–2.1); **v3 Fleet** (smarter dispatch + a hardened rider web app) in review. One of six portfolio projects by [Viraj Domadia](https://virajdomadia.com). Live: https://platter.virajdomadia.com (Web Push needs the VAPID keys set on the API; without them it stays off).
 
 ## Try it
 Every side has a one-tap demo login on the home page and `/sign-in`:
@@ -13,6 +13,8 @@ Every side has a one-tap demo login on the home page and `/sign-in`:
 | 🍳 **Restaurant** (Bandstand Kitchen) | The kitchen board on a tablet: tickets print with a chime; Accept offers the order to the nearest rider. The **menu editor** (dishes, categories, hours, open/closed, cover) works on a shared demo copy that starts again from the live menu after 30 minutes without edits, so customers keep seeing the live menu. **Earnings**: 80% of each delivered order's food |
 | 🛵 **Rider** (Divya) | A phone PWA. Jobs arrive as **offers** with a 30-second ring (accept or decline); a *Taking jobs* switch takes you offline. No GPS (most desktops)? *Send me a sample offer* rings one now. Switch on *Share my location* and walk — the customer's map walks with you (outside Bengaluru, *relay mode* replays your steps in Koramangala). **Earnings**: ₹30 + ₹8/km per drop |
 | 🗺️ **Admin** | Every active order and rider on one map, stuck flags (including "no rider, 5 asked"), reassign; **Payouts**: balances by kitchen and rider, mark paid, refund an order paid online |
+
+**The rider app is a web app, on purpose.** It installs to the home screen, rings job offers as notifications (with an Accept button), keeps Picked up / Delivered taps made without signal and syncs them in order when the phone is back online (each tap carries an `Idempotency-Key`, so a replay never moves an order twice), and keeps the screen awake during a job. One honest limit: **a browser can't share GPS while the screen is locked** — background location needs a native app. The web app keeps the screen on instead, and says so where the browser can't.
 
 Eight riders are simulated (no process: a sim's position is computed from its route and the clock whenever anyone looks; a sim accepts an offer 3 to 8 seconds after it arrives), and while nobody is on a restaurant's board a *kitchen autopilot* accepts and cooks its orders, so an order placed from any kitchen is delivered with no human action. The demo rider is real.
 
@@ -26,6 +28,7 @@ The one-tap demo logins are public, so they are a **partition**, not just accoun
 - **Money to three parties (v2)**: a delivered order writes ledger entries (kitchen 80% of the food, platform the rest, rider ₹30 + ₹8/km, platform the delivery margin) that always sum to what the customer paid; a paid order that won't arrive is refunded once (a unique row before Razorpay is called); payouts can't exceed a balance, even when two land at once.
 - **Web Push (v2)** from the same event log, sent after commit with fixed templates (no visitor-typed text on a lock screen), each subscription tied to its browser session.
 - **Batching (v3)**: a second order from the same kitchen whose drop is within 1.5 km of the first's line (`ST_DWithin` on `ST_MakeLine`) rides with the same rider: one pickup, one 3-waypoint OSRM route, the nearer door first, each order delivered on its own with its own ETA. The other customer is told "one more drop before yours", never whose or where.
+- **The rider web app (v3)**: offline taps queued in IndexedDB and replayed with an `Idempotency-Key` (`rider_ops`, written in the transition's own transaction: the same key returns the stored answer, a tap made stale by a reassign is a 409 dropped once); Screen Wake Lock during a job; every fix tagged `sim` or `pwa` (clients may only say `pwa`), drawn apart on the admin map.
 - **Measured ETA bands (v3)**: prep is the average ± SD of the kitchen's own last 20 accepted → ready, speed the rider's own median over their last 10 drops; every promise made at accept is logged and scored on delivery (`eta_log`). On the seeded history the mean absolute error at accept is **≈ 1.8 min** (test bound: ≤ 4 min).
 
 ## How the bus works
@@ -68,7 +71,7 @@ Next.js 15 (App Router) · TypeScript · Tailwind 4 · MapLibre GL + OpenFreeMap
 ```
 api/   FastAPI — app/{core,models,schemas,routers,services,seed}, alembic/, tests/ (PostGIS), scripts/
 web/   Next.js — app/(site) customer · (restaurant) board · (rider) PWA · (admin) map; components/; lib/; tests/
-docs/  03 requirements + flows · 04 technical design + UI · 05 architecture · 06 data + API · 07 plan · 12 security + performance
+docs/  03 requirements + flows · 04 technical design + UI · 05 architecture · 06 data + API · 07 plan · 12 security + performance · 17 post-launch
 ```
 
 ## Run locally
@@ -98,6 +101,6 @@ Both apps deploy from GitHub Actions only (`.github/workflows/vercel.yml`, after
 ## Planning
 [PRD](PRD.md) · [Plan](docs/07-plan.md) · [Tracker](https://claude.ai/artifact/HEHpyrigHuZpBMoECDs4qG) · [Screens](https://claude.ai/artifact/GGchE2CjZ7DN5t83pzs9Cu) · Dish photos: Wikimedia Commons, credited in `web/public/dishes/CREDITS.md`.
 
-Roadmap: v1 Kitchen ✓ → v2 Rush ✓ (rider offers, Web Push, menu editor, search + ratings, refunds + ledgers + payouts) → v3 Fleet (batching, measured ETA, LISTEN/NOTIFY, native Expo rider app) → v4 Order together.
+Roadmap: v1 Kitchen ✓ → v2 Rush ✓ (rider offers, Web Push, menu editor, search + ratings, refunds + ledgers + payouts) → v3 Fleet (batching, measured ETA, LISTEN/NOTIFY, rider web app hardening; the native app was re-cut on 2026-11-29) → v4 Order together. After launch: [docs/17-post-launch.md](docs/17-post-launch.md).
 
 Web Push keys: `cd api && uv run python -m scripts.gen_vapid` writes a VAPID pair to `api/.env.local` (gitignored); set `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY` on the API.

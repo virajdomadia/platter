@@ -10,13 +10,25 @@ import { RoleBar } from "@/components/ui/RoleBar";
 import { api, ApiError, errorMessage, type Job, type RiderMe, type RiderOffer } from "@/lib/api";
 import { etaLabel, inr, km } from "@/lib/format";
 import { AREA_CENTRE, haversine, type LatLng } from "@/lib/geo";
-import { useGeoUplink, useShareToggle, type Uplink } from "@/lib/geoUplink";
+import { useGeoUplink, useShareToggle, useWakeLock, type Uplink, type WakeState } from "@/lib/geoUplink";
+import { enqueue, newKey, outcomeOf, queued, remove, TAP_TIMEOUT_MS, type Tap } from "@/lib/offlineQueue";
 import { useEventStream } from "@/lib/stream";
 import { useMe } from "@/lib/session";
 import { toast } from "@/lib/toast";
 import "./rider.css";
 
 type Step = "picked_up" | "delivered";
+
+// Shown at once while a tap waits to sync: picked up opens the drop, delivered the next job.
+function applyTap(m: RiderMe, t: Tap): RiderMe {
+  if (!m.job || !(m.jobs ?? [m.job]).some((j) => j.order_id === t.order_id)) return m;
+  if (t.to === "picked_up") {
+    const mark = (j: Job): Job => (j.status === "ready" ? { ...j, status: "picked_up", phase: "to_customer" } : j);
+    return { ...m, job: mark(m.job), jobs: (m.jobs ?? []).map(mark) };
+  }
+  const rest = (m.jobs ?? []).filter((j) => j.order_id !== t.order_id);
+  return { ...m, job: rest[0] ?? null, jobs: rest };
+}
 
 export function RiderApp() {
   const [me, setMe] = useState<RiderMe | null>(null);
@@ -30,10 +42,13 @@ export function RiderApp() {
     [job],
   );
   const uplink = useGeoUplink(share, anchor);
+  const awake = useWakeLock(!!job || share); // the screen stays on so GPS keeps flowing
 
+  const pending = useRef<Tap[]>([]); // what's queued, re-applied over every reload until it lands
   const load = useCallback(async () => {
     try {
-      const data = await api<RiderMe>("/rider/me");
+      // Taps still waiting to sync stay applied, so a reload never re-enables a tapped button.
+      const data = pending.current.reduce(applyTap, await api<RiderMe>("/rider/me"));
       setMe(data);
       setLoadError(null);
     } catch (err) {
@@ -44,6 +59,17 @@ export function RiderApp() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  // v3: opened from an offer notification (sw.js). Its Accept button answered already; say how
+  // it went, once. A plain tap just lands here, on the offer card.
+  useEffect(() => {
+    const q = new URLSearchParams(window.location.search);
+    const result = q.get("result");
+    if (!q.has("offer")) return;
+    if (result === "accepted") toast("Job accepted", "Head to the kitchen.", "ok");
+    else if (result === "missed") toast("That offer had already gone", "It expired or went to another rider.");
+    window.history.replaceState(null, "", "/rider");
+  }, []);
 
   // the app shell works offline-ish once installed; /api and the stream are never cached
   useEffect(() => {
@@ -60,19 +86,96 @@ export function RiderApp() {
     debounce.current = window.setTimeout(() => void load(), 250);
   });
 
+  // v3 offline queue: a tap that can't reach the API waits in IndexedDB and replays, in tap order,
+  // with its Idempotency-Key once the phone is back online (the API never applies it twice).
+  const [waiting, setWaiting] = useState(0);
+  const flushing = useRef(false);
+  const sync = useCallback(async () => {
+    pending.current = await queued();
+    setWaiting(pending.current.length);
+  }, []);
+  const flush = useCallback(async () => {
+    if (flushing.current) return;
+    flushing.current = true;
+    let landed = false;
+    try {
+      // Re-read after each tap: one queued while this flush runs still goes out in order.
+      for (let t = (await queued())[0]; t; t = (await queued())[0]) {
+        let status = 200;
+        let code = "";
+        let why = "";
+        try {
+          await api(`/rider/orders/${t.order_id}/transition`, {
+            body: { to: t.to },
+            headers: { "Idempotency-Key": t.idempotency_key },
+            signal: AbortSignal.timeout(TAP_TIMEOUT_MS),
+          });
+        } catch (err) {
+          status = err instanceof ApiError ? err.status : 0;
+          code = err instanceof ApiError ? err.code : "";
+          why = errorMessage(err);
+        }
+        const outcome = outcomeOf(status, code);
+        if (outcome === "retry") break; // keep it and everything after it, in order
+        await remove(t.idempotency_key);
+        landed = true;
+        if (outcome === "drop") toast(`${t.to === "picked_up" ? "Picked up" : "Delivered"} wasn't saved`, why); // once, then dropped
+      }
+    } finally {
+      flushing.current = false;
+      await sync();
+      if (landed) void load();
+      else setMe((m) => (m ? pending.current.reduce(applyTap, m) : m)); // e.g. after a reload offline
+    }
+  }, [load, sync]);
+  useEffect(() => {
+    void flush();
+    const onOnline = () => void flush();
+    window.addEventListener("online", onOnline);
+    const retry = window.setInterval(() => {
+      if (navigator.onLine) void flush();
+    }, 15_000);
+    return () => {
+      window.removeEventListener("online", onOnline);
+      window.clearInterval(retry);
+    };
+  }, [flush]);
+
   const transition = async (to: Step) => {
     if (!job || busy) return;
+    const tap: Tap = { idempotency_key: newKey(), order_id: job.order_id, to, tapped_at: Date.now() };
+    const offline = async () => {
+      await enqueue(tap); // same key: if the server did apply it, the replay just gets the answer
+      await sync();
+      setMe((m) => (m ? applyTap(m, tap) : m));
+      toast("Saved on this phone", "No signal: it syncs by itself when you're back online.");
+    };
     setBusy(to);
     try {
-      const next = await api<Job | null>(`/rider/orders/${job.order_id}/transition`, { body: { to } });
+      if (!navigator.onLine || flushing.current || (await queued()).length > 0) {
+        await offline(); // behind earlier taps, so they land in order
+        void flush();
+        return;
+      }
+      const next = await api<Job | null>(`/rider/orders/${job.order_id}/transition`, {
+        body: { to },
+        headers: { "Idempotency-Key": tap.idempotency_key },
+        signal: AbortSignal.timeout(TAP_TIMEOUT_MS),
+      });
       setMe((m) => (m ? { ...m, job: next ?? null } : m));
       if (to === "delivered") {
         toast("Delivered", next ? `Next up: ${next.restaurant.name}` : "Nice ride, that's one more for today.", "ok");
       }
       void load();
     } catch (err) {
-      toast(errorMessage(err));
-      if (err instanceof ApiError && err.status === 409) void load();
+      const status = err instanceof ApiError ? err.status : 0; // a timeout aborts: retry it later
+      const code = err instanceof ApiError ? err.code : "";
+      if (outcomeOf(status, code) === "retry" && status !== 404 && code !== "stack_not_ready")
+        await offline().catch(() => toast(errorMessage(err)));
+      else {
+        toast(errorMessage(err));
+        if (err instanceof ApiError && err.status === 409) void load();
+      }
     } finally {
       setBusy(null);
     }
@@ -105,6 +208,11 @@ export function RiderApp() {
         who="🛵 Rider"
         dark
       >
+        {waiting > 0 && (
+          <span className="chip lemon" role="status">
+            {waiting} waiting to sync
+          </span>
+        )}
         <span className={`chip ${live ? "live" : "peach"}`} role="status">
           {live ? "Live" : "Reconnecting…"}
         </span>
@@ -130,7 +238,8 @@ export function RiderApp() {
           {me.rider.status !== "offline" && (
             <PushOptIn className="rd-wide lemon">Get job offers as notifications while this app is in the background.</PushOptIn>
           )}
-          <ShareTile on={share} onChange={setShare} uplink={uplink} />
+          <ShareTile on={share} onChange={setShare} uplink={uplink} awake={awake} />
+          <InstallTile />
           {job && <Actions job={job} busy={busy} onStep={transition} />}
         </>
       )}
@@ -476,7 +585,24 @@ function OnlineTile({ me, onChange }: { me: RiderMe; onChange: (m: RiderMe) => v
 
 // ── share toggle ─────────────────────────────────────────────────────────────────────────────
 
-function ShareTile({ on, onChange, uplink }: { on: boolean; onChange: (on: boolean) => void; uplink: Uplink }) {
+const AWAKE: Record<WakeState, string | null> = {
+  off: null,
+  on: "Screen stays on while you ride, so your location keeps flowing.",
+  unsupported: "This browser can't keep the screen on: keep it awake yourself while you ride, or your location pauses.",
+  denied: "Your phone wouldn't keep the screen on (battery saver?): keep it awake yourself while you ride.",
+};
+
+function ShareTile({
+  on,
+  onChange,
+  uplink,
+  awake,
+}: {
+  on: boolean;
+  onChange: (on: boolean) => void;
+  uplink: Uplink;
+  awake: WakeState;
+}) {
   const text: Record<Uplink["status"], string> = {
     off: "Off. Switch it on and the customer watches you ride. Dispatch only sends new jobs to riders sharing their location.",
     asking: "Asking your phone for GPS… allow location when it asks.",
@@ -504,6 +630,11 @@ function ShareTile({ on, onChange, uplink }: { on: boolean; onChange: (on: boole
       <p className={uplink.status === "denied" || uplink.status === "error" ? "error-text" : "muted"} role="status">
         {text[uplink.status]}
       </p>
+      {on && AWAKE[awake] && (
+        <p className={awake === "on" ? "muted" : "error-text"} style={{ marginTop: 6 }}>
+          {AWAKE[awake]}
+        </p>
+      )}
       {uplink.relay && uplink.status === "on" && (
         <span className="chip lemon" title="Your phone is far from Bengaluru, so its movement is replayed in Koramangala">
           Relay: your steps, moved to Koramangala
@@ -544,5 +675,74 @@ function Actions({ job, busy, onStep }: { job: Job; busy: Step | null; onStep: (
         <small id="drop-why">{dropWhy}</small>
       </button>
     </div>
+  );
+}
+
+// ── install (v3) ─────────────────────────────────────────────────────────────────────────────
+
+type InstallPrompt = Event & { prompt: () => Promise<void>; userChoice: Promise<{ outcome: string }> };
+
+/** Chrome / Edge / Android offer "Install"; iPhone needs Share → Add to Home Screen. Hidden once
+ * installed (standalone) or dismissed. */
+function InstallTile() {
+  const [ask, setAsk] = useState<InstallPrompt | null>(null);
+  const [ios, setIos] = useState(false);
+  const [hidden, setHidden] = useState(true);
+  useEffect(() => {
+    const standalone = window.matchMedia("(display-mode: standalone)").matches || (navigator as { standalone?: boolean }).standalone;
+    let dismissed = false;
+    try {
+      dismissed = window.localStorage.getItem("platter.install.dismissed") === "1";
+    } catch {
+      // storage blocked: ask again next time
+    }
+    if (standalone || dismissed) return;
+    const onPrompt = (e: Event) => {
+      e.preventDefault();
+      setAsk(e as InstallPrompt);
+      setHidden(false);
+    };
+    window.addEventListener("beforeinstallprompt", onPrompt);
+    if (/iphone|ipad|ipod/i.test(navigator.userAgent)) {
+      setIos(true);
+      setHidden(false);
+    }
+    return () => window.removeEventListener("beforeinstallprompt", onPrompt);
+  }, []);
+  if (hidden) return null;
+  const dismiss = () => {
+    setHidden(true);
+    try {
+      window.localStorage.setItem("platter.install.dismissed", "1");
+    } catch {
+      // ignore
+    }
+  };
+  const install = async () => {
+    if (!ask) return;
+    await ask.prompt();
+    const { outcome } = await ask.userChoice;
+    if (outcome === "accepted") setHidden(true);
+    setAsk(null);
+  };
+  return (
+    <section className="tile sky rd-wide rd-share" aria-labelledby="install-h">
+      <span id="install-h" className="rd-share-title">
+        Put Platter Rider on your home screen
+      </span>
+      <p className="muted" style={{ marginTop: 4 }}>
+        {ios ? "Tap Share, then Add to Home Screen: it opens full screen, like an app." : "It opens full screen, like an app, and job offers reach you as notifications."}
+      </p>
+      <div className="row" style={{ marginTop: 10, gap: 8 }}>
+        {ask && (
+          <button type="button" className="btn rd-touch" onClick={() => void install()}>
+            Install
+          </button>
+        )}
+        <button type="button" className="btn ghost rd-touch" onClick={dismiss}>
+          Not now
+        </button>
+      </div>
+    </section>
   );
 }

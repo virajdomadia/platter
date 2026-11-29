@@ -23,6 +23,7 @@ export type MapMarker = {
   heading?: number | null;
   color?: string;
   sim?: boolean;
+  pwa?: boolean; // v3: a real phone's own GPS (position_source = pwa)
   busy?: boolean;
   title?: string;
   onClick?: () => void;
@@ -242,7 +243,7 @@ export default function LiveMap({
       seen.add(mk.id);
       const target: LatLng = [mk.lat, mk.lng];
       const heading = mk.heading ?? 0;
-      const look = `${mk.kind}|${mk.color ?? ""}|${mk.sim ? 1 : 0}|${mk.busy ? 1 : 0}|${mk.title ?? ""}`;
+      const look = `${mk.kind}|${mk.color ?? ""}|${mk.sim ? 1 : 0}|${mk.pwa ? 1 : 0}|${mk.busy ? 1 : 0}|${mk.title ?? ""}`;
       const existing = live.current.get(mk.id);
       if (existing && existing.look !== look) {
         // colour / sim ring / title changed: restyle in place, keep gliding
@@ -391,7 +392,7 @@ export default function LiveMap({
 function paint(el: HTMLElement, mk: MapMarker) {
   el.title = mk.title ?? "";
   if (mk.kind === "rider") {
-    el.className = `marker-rider${mk.sim ? " sim" : ""}${mk.busy ? " busy" : ""}`;
+    el.className = `marker-rider${mk.sim ? " sim" : ""}${mk.pwa ? " pwa" : ""}${mk.busy ? " busy" : ""}`;
     el.innerHTML = riderSvg(mk.color);
   } else if (mk.kind === "drop") {
     el.className = "marker-pin drop";

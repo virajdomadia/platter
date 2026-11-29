@@ -2,9 +2,9 @@
 
 **Lifecycle step:** 7 of 17 · **Written:** 2026-09-17 · **Inputs:** [03-requirements.md](03-requirements.md), [04-technical-design.md](04-technical-design.md), [06-data-and-api.md](06-data-and-api.md).
 **Tracker:** row status lives at https://claude.ai/artifact/HEHpyrigHuZpBMoECDs4qG (updated per milestone; rebuild the page with `python mockups/tracker-build.py`).
-**Budget:** v1 ≈ 16 h · v2 ≈ 11 h · v3 ≈ 16 h · v4 ≈ 6 h = **≈ 49 h** (re-cut Viraj, 2026-11-19: native rider app into v3, heatmap to add-ons, v4 hardened). v1 runs the whole engine — PostGIS, the state machine, dispatch, the simulation and the SSE bus — from milestone 1.0, so v2 adds humans and money, v3 intelligence and the native rider app, v4 a surface; never a second engine. **Cadence:** evenings/weekends; each row = one branch + one PR, squash-merged, and **every PR shows something in the browser**. Milestones end deployed. **Build last** (order 1 → 2 → 3 → 4 → 5 → 6).
+**Budget:** v1 ≈ 16 h · v2 ≈ 11 h · v3 ≈ 12.5 h · v4 ≈ 6 h = **≈ 45.5 h** (re-cut Viraj, 2026-11-19: native rider app into v3, heatmap to add-ons, v4 hardened; re-cut 2026-11-29: the native rider app out again, 3.1 hardens the rider web app). v1 runs the whole engine — PostGIS, the state machine, dispatch, the simulation and the SSE bus — from milestone 1.0, so v2 adds humans and money, v3 intelligence and a hardened rider web app, v4 a surface; never a second engine. **Cadence:** evenings/weekends; each row = one branch + one PR, squash-merged, and **every PR shows something in the browser**. Milestones end deployed. **Build last** (order 1 → 2 → 3 → 4 → 5 → 6).
 
-**Lean rules in force** (2026-09-15): setup is the minimum to deploy both apps with plain CI; no observability, contract gates, e2e workflows or tracker updates per PR; review findings fixed on the same branch; tests only from 04 §12. Hours saved go to the tracking page, the board's ticket moment and the seed. **Accounts and keys are created just-in-time** — in the row that first needs them, never in a setup batch: **Neon (+ PostGIS) and Vercel Blob in S2; Razorpay in F3; VAPID keys in L2; an Expo account (free; EAS build + push) in N1.** OpenFreeMap, OSRM and Photon need no account. Dish photos are CC from Wikimedia Commons, fetched by script in S2.
+**Lean rules in force** (2026-09-15): setup is the minimum to deploy both apps with plain CI; no observability, contract gates, e2e workflows or tracker updates per PR; review findings fixed on the same branch; tests only from 04 §12. Hours saved go to the tracking page, the board's ticket moment and the seed. **Accounts and keys are created just-in-time** — in the row that first needs them, never in a setup batch: **Neon (+ PostGIS) and Vercel Blob in S2; Razorpay in F3; VAPID keys in L2; ~~an Expo account in N1~~ (no native app since the 2026-11-29 re-cut).** OpenFreeMap, OSRM and Photon need no account. Dish photos are CC from Wikimedia Commons, fetched by script in S2.
 
 How the lifecycle maps: step 8 = milestone 1.0; steps 9–11 and 14–15 cycle inside every row; step 12 is one checklist row at the end of v1; step 13 is the CI file in 1.0; step 16 is skipped unless something breaks; step 17 is a short doc after v3.
 
@@ -80,7 +80,7 @@ Goal: both apps deployed, PostGIS answering, a seeded order moving with a simula
 
 ## v3 — Fleet (≈ 16 h)
 
-Re-cut (Viraj, 2026-11-19): the **native rider app** moves in — the v1 PWA stops sending GPS when the screen locks, and background location needs a native app; the demand heatmap + "where to wait" hint move to add-on I. Hours from the rows: 3.0 = 3 + 2 + 1.5 = 6.5 h; 3.1 = 2.5 + 3 + 1 + 1.5 + 1.5 = 9.5 h; **v3 = 16 h**.
+Re-cut (Viraj, 2026-11-19): the **native rider app** moves in *(re-cut again 2026-11-29: out; 3.1 hardens the rider web app instead, see 3.1)* — the v1 PWA stops sending GPS when the screen locks, and background location needs a native app; the demand heatmap + "where to wait" hint move to add-on I. Hours from the rows: 3.0 = 3 + 2 + 1.5 = 6.5 h; 3.1 = 2.5 + 3 + 1 + 1.5 + 1.5 = 9.5 h; **v3 = 16 h**.
 
 ### Milestone 3.0 — Smarter dispatch, true push (≈ 6.5 h) ⚪🟣🟢
 | # | Part | web/ | api/ | Est. | Done when |
@@ -95,16 +95,18 @@ Re-cut (Viraj, 2026-11-19): the **native rider app** moves in — the v1 PWA sto
 - **A3** measured on a local API + Postgres 18: **p50 18 ms, p95 30 ms** with `LISTEN/NOTIFY`; polling every 1 s gives p50 565 ms, p95 1 019 ms. One listening connection per API instance, opened by the first stream and closed with the last, so an idle instance doesn't keep Neon awake. Animated scopes (a sim gliding, the board, the admin map) keep the 1-s tick; the rest drop to the 5-s safety poll. A pooled (`-pooler`) `DATABASE_DIRECT_URL` is refused with the same one log line.
 - **True push** was already covered by v2 L2 (Web Push for offers, assignments and the customer's statuses); 3.0 adds nothing to it.
 
-### Milestone 3.1 — Native rider app (≈ 9.5 h) 🔵🟣
-| # | Part | rider-app/ · web/ | api/ | Est. | Done when |
-|---|---|---|---|---|---|
-| N1 | **Expo shell + job + native map** | `rider-app/` (Expo SDK, TypeScript, expo-router): sign-in (demo rider), `JobCard`, `react-native-maps` with the route from `route` events, Picked up / Delivered, online toggle, offer card; `/rider/events` via `react-native-sse`; **Expo account created here** | Bearer session beside the cookie (`Authorization: Bearer`, token in `expo-secure-store`) — same routes, no fork | 2.5 h | On an Android phone in Expo Go: sign in as the demo rider, see the job and route, accept an offer, mark picked up — same API |
-| N2 | **Background location + source** | `expo-task-manager` task + `Location.startLocationUpdatesAsync` with an Android foreground service; battery-aware sampler (≥ 5 m or 3 s moving, 15 s stationary); permission flow (foreground → background); S9 admin map badges sim / PWA / native | `position_source` (`sim \| pwa \| native`) on `rider_positions` + `rider_track`; server writes `sim`, clients may send only `pwa` / `native` (else 422); `rider` / `riders` events carry `source` | 3 h | Phone locked 5 min on a job → the customer's marker keeps moving (`source = native`); stationary 1 min → ≤ 1 fix / 15 s; the admin map shows the three kinds distinctly |
-| N3 | **Expo push for offers** | `expo-notifications` token → `POST /push/expo`; tapping opens the offer | `expo_push_tokens`; `services/push.py` sends offer / assignment via Expo's push API (no key) beside Web Push; `DeviceNotRegistered` → token deleted | 1 h | With the app closed an offer notifies within 5 s; accepting from it assigns; a dead token is removed |
-| N4 | **Offline status queue** | queued taps in AsyncStorage `{ idempotency_key, order_id, to, tapped_at }`, flushed in order on reconnect (NetInfo); "2 waiting to sync" chip | `Idempotency-Key` on `POST /rider/orders/{id}/transition` → `rider_ops` row in the transition's transaction; same key → stored response, no second transition / event; **test:** `rider_ops` | 1.5 h | Picked up + Delivered tapped in airplane mode sync once on reconnect, in order; flushing twice adds no `order_events`; a tap made stale by a reassign → 409 shown once and dropped |
-| N5 | **APK + v3 close** | EAS build → Android APK (sideloaded, no store listing) + an Expo Go link; README "PWA in v1 → native in v3"; `docs/17-post-launch.md` (½ page); case study with the locked-screen recording | — | 1.5 h | The APK runs the locked-screen demo; the PWA still completes a delivery as the fallback; v3 tagged; case study live |
+### Milestone 3.1 — Rider web app hardening (≈ 6 h) 🔵🟣
+Re-cut (Viraj, 2026-11-29): **the native Expo rider app is out of v3** — recruiters won't install an APK, and a native app is reserved for Frontrow v4. The rider stays the web app (PWA) and gets the parts of N1–N5 that make sense on the web; background GPS with a locked screen is the one thing a web app can't do, and the README says so. The rows below replace N1–N5.
 
-**v3 total ≈ 16 h**
+| # | Part | web/ | api/ | Est. | Done when |
+|---|---|---|---|---|---|
+| W1 | **Offline status queue** | Picked up / Delivered taps made offline queue in IndexedDB `{ idempotency_key, order_id, to, tapped_at }`, flushed in order on reconnect; "2 waiting to sync" chip; the tap shows at once | `Idempotency-Key` on `POST /rider/orders/{id}/transition` → `rider_ops` row in the transition's transaction; same key → stored response, no second transition / event; **test:** `rider_ops` | 2 h | Taps made offline sync once on reconnect, in order; flushing twice adds no `order_events`; a tap made stale by a reassign → 409 shown once and dropped |
+| W2 | **Screen Wake Lock** | the screen stays on during a job (and while sharing), re-acquired when the tab returns; where unsupported or refused, the rider is told to keep it awake | — | 0.5 h | On a job the screen doesn't sleep; a browser without the API says so instead of failing |
+| W3 | **Position source** | S9 admin map: a real phone's own GPS drawn distinctly (solid ring + "GPS") from sims (dashed) | `position_source` (`sim \| pwa`) on `rider_positions` + `rider_track`; the server writes `sim`, clients may send only `pwa` (else 422); admin riders carry `source` | 1 h | A client sending `sim` → 422; the admin map shows the two kinds distinctly |
+| W4 | **Push offers** | tapping an offer notification opens the offer; its **Accept** button answers it from the lock screen (`sw.js`) | offer pushes carry `offer_id` + an accept action (Web Push from v2; still none for the shared demo accounts) | 1 h | Accepting from the notification assigns; a missed offer says so on opening |
+| W5 | **Install + v3 close** | install prompt (Chrome's `beforeinstallprompt`, iPhone's Add to Home Screen hint); README: background GPS needs a native app, the web app keeps the screen awake instead | `docs/17-post-launch.md` (½ page) | 1.5 h | Installable from the rider page; v3 tagged; case study updated |
+
+**v3 total ≈ 12.5 h** (3.0 ≈ 6.5 h + 3.1 ≈ 6 h; the native app's 9.5 h re-cut to 6 h of web hardening)
 
 ---
 
@@ -119,7 +121,7 @@ Same core, a new place: the order leaves one phone. ₹0 per use (Viraj, 2026-09
 | U2 | **Concurrency, availability, expiry** | Struck-through unavailable lines with Remove; "This group cart expired"; host **Stop sharing** | atomic `insert … on conflict do update set qty = qty + $d`; board toggle / restaurant close → `item_unavailable` / `restaurant_closed` to open groups; lazy expiry (1 h idle / 3 h) → 410; revoke → 404 | 2 h | Two phones adding the same dish 10× at once → qty 20, identical carts; an item toggled off mid-session is struck on both ≤ 2 s and checkout → 409 until removed; 61 min idle (fake clock) → 410 |
 | U3 | **Host checkout + shared tracking + v4 close** | S15 after checkout = the S5 tracking view for every member with "your items" highlighted; `GroupMembers` on the host's `/orders/[id]`; README "one link, many phones"; `docs/17-post-launch.md` (½ page); case study | `POST /groups/{code}/checkout` (host only; group row `for update`, `open → checked_out` conditional; adds hold it `for share`) → one order with `group_id`, `order_items.member_name`; member-scoped view (no payment, contact or cancel); the group stream hands over to the order's events; links expire 24 h after delivered | 2 h | Member checkout → 403; two host taps → one order; an add racing checkout is in the order or 409, never orphaned; both phones show the same rider gliding; member payloads carry no payment / contact fields; delivered + 24 h → "expired"; v4 tagged; case study live |
 
-**v4 total ≈ 6 h** · **Project total ≈ 49 h**
+**v4 total ≈ 6 h** · **Project total ≈ 45.5 h**
 
 ---
 
@@ -128,9 +130,9 @@ Same core, a new place: the order leaves one phone. ₹0 per use (Viraj, 2026-09
 |---|---|---|---|
 | v1 Kitchen | 1.0 – 1.2 | 16 | 16 |
 | v2 Rush | 2.0 – 2.1 | 11 | 27 |
-| v3 Fleet | 3.0 – 3.1 | 16 | 43 |
-| v4 Order together | 4.0 | 6 | 49 |
-| Add-ons (in priority order) | A storefront + embed (3) · B scheduled orders (2) · C tips (1) · D promo codes (2) · E chat (3) · F proof of delivery (2) · G Telegram bot (2) · H restaurant analytics (2) · I demand heatmap + where to wait (1.5) | up to 18.5 | up to 67.5 |
+| v3 Fleet | 3.0 – 3.1 | 12.5 | 39.5 |
+| v4 Order together | 4.0 | 6 | 45.5 |
+| Add-ons (in priority order) | A storefront + embed (3) · B scheduled orders (2) · C tips (1) · D promo codes (2) · E chat (3) · F proof of delivery (2) · G Telegram bot (2) · H restaurant analytics (2) · I demand heatmap + where to wait (1.5) | up to 18.5 | up to 64 |
 
 ## Add-ons (only from time saved)
 **Nice-to-have, not priority** (Viraj, 2026-09-17): considered only after v4 is fully done (docs and case study included), in this order, from time saved — and skipping all of them is a fine outcome. None is a version; none changes the engine. All free to run.

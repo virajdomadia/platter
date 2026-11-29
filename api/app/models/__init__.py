@@ -214,6 +214,7 @@ class RiderPosition(Base):
     speed_mps: Mapped[float | None] = mapped_column(Numeric(5, 2))
     recorded_at: Mapped[dt.datetime] = _ts(False)
     client_at: Mapped[dt.datetime | None] = _ts()
+    source: Mapped[str] = mapped_column(Text, default="sim")  # v3: sim | pwa
 
 
 class RiderTrack(Base):
@@ -223,6 +224,7 @@ class RiderTrack(Base):
     rider_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("riders.id", ondelete="CASCADE"))
     at: Mapped[dt.datetime] = _ts(False)
     loc: Mapped[Any] = mapped_column(POINT)
+    source: Mapped[str] = mapped_column(Text, default="sim")  # v3: sim | pwa
 
 
 class Order(Base):
@@ -329,6 +331,18 @@ class EtaLog(Base):
     high_s: Mapped[int] = mapped_column(Integer)
     at: Mapped[dt.datetime] = _ts(False)
     actual_s: Mapped[int | None] = mapped_column(Integer)
+
+
+class RiderOp(Base):
+    """v3: a rider tap replayed with its `Idempotency-Key` gets this stored answer."""
+
+    __tablename__ = "rider_ops"
+    idempotency_key: Mapped[str] = mapped_column(Text, primary_key=True)
+    rider_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("riders.id", ondelete="CASCADE"))
+    order_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("orders.id", ondelete="CASCADE"))
+    to_status: Mapped[str] = mapped_column(Text)
+    response: Mapped[Any] = mapped_column(JSONB)
+    created_at: Mapped[dt.datetime] = _ts(False)
 
 
 class PushSubscription(Base):

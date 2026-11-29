@@ -5,6 +5,7 @@ import { bearing, cumulative, decode, haversine, lerpAngle, project, slice } fro
 import { liveReducer, type Live } from "@/lib/stream";
 import type { OrderOut } from "@/lib/api";
 import { safeNext } from "@/lib/session";
+import { inOrder, outcomeOf } from "@/lib/offlineQueue";
 
 describe("geo", () => {
   test("decodes Google's reference polyline", () => {
@@ -130,5 +131,21 @@ describe("safeNext", () => {
     for (const bad of [null, "", "https://evil.com", "//evil.com", "/\\evil.com", "/\\/evil.com", "\\\\evil.com", "/\t/evil.com"]) {
       expect(safeNext(bad)).toBeNull();
     }
+  });
+});
+
+describe("offline queue", () => {
+  test("taps replay in the order they were made", () => {
+    const t = (k: string, at: number) => ({ idempotency_key: k, order_id: "o", to: "picked_up" as const, tapped_at: at });
+    expect(inOrder([t("b", 2), t("a", 1), t("c", 3)]).map((x) => x.idempotency_key)).toEqual(["a", "b", "c"]);
+  });
+  test("a stale tap is dropped, a network error waits, a success is done", () => {
+    expect(outcomeOf(200)).toBe("done");
+    expect(outcomeOf(409, "reassigned")).toBe("drop"); // shown once and dropped
+    expect(outcomeOf(404, "no_such_job")).toBe("drop");
+    expect(outcomeOf(404, "not_found")).toBe("retry"); // a lapsed session: keep the taps
+    expect(outcomeOf(409, "stack_not_ready")).toBe("retry"); // the other bag isn't ready yet
+    expect(outcomeOf(0)).toBe("retry"); // still offline
+    expect(outcomeOf(503)).toBe("retry");
   });
 });

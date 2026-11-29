@@ -137,7 +137,12 @@ def _messages(session: Session, ev: OrderEvent) -> list[Message]:
     for oid, number, restaurant, items, endpoint, p256dh, auth in rows:
         title, body, where = _text(ev.kind, number, restaurant, int(items))
         url = {"o": f"/orders/{oid}", "r": "/restaurant", "d": "/rider"}[where]
-        payload = json.dumps({"title": title, "body": body, "url": url, "tag": f"{oid}:{ev.kind}"})
+        data = {"title": title, "body": body, "url": url, "tag": f"{oid}:{ev.kind}"}
+        if ev.kind == "offer_sent":
+            # v3: the notification opens this offer, and its Accept button answers it (sw.js).
+            offer = str(ev.payload.get("offer_id"))
+            data |= {"url": f"/rider?offer={offer}", "offer_id": offer, "actions": ["accept"]}
+        payload = json.dumps(data)
         ttl = 30 if ev.kind == "offer_sent" else 3600  # a stale offer is worse than none
         out.append(Message(endpoint, p256dh, auth, payload, ttl))
     return out
