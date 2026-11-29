@@ -42,7 +42,7 @@ jobs:
       - run: npm install --global vercel@52.2.1
       - run: vercel pull --yes --environment=production --token="${{ secrets.VERCEL_TOKEN }}"
       - run: vercel build --prod --token="${{ secrets.VERCEL_TOKEN }}"
-      - run: vercel deploy --prebuilt --prod --token="${{ secrets.VERCEL_TOKEN }}"
+      - run: vercel deploy --prebuilt --archive=tgz --prod --token="${{ secrets.VERCEL_TOKEN }}"
       - name: Smoke test (api + PostGIS)
         run: |
           if [ -n "$API_URL" ]; then $SMOKE "$API_URL/health/ready"; else echo "PLATTER_API_URL not set; skipping"; fi
@@ -63,6 +63,6 @@ jobs:
       - run: npm install --global vercel@52.2.1
       - run: vercel pull --yes --environment=production --token="${{ secrets.VERCEL_TOKEN }}"
       - run: vercel build --prod --token="${{ secrets.VERCEL_TOKEN }}"
-      - run: vercel deploy --prebuilt --prod --token="${{ secrets.VERCEL_TOKEN }}"
+      - run: vercel deploy --prebuilt --archive=tgz --prod --token="${{ secrets.VERCEL_TOKEN }}"
       - name: Smoke test
         run: $SMOKE https://platter.virajdomadia.com/
