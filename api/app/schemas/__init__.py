@@ -487,6 +487,8 @@ class PositionIn(BaseModel):
     speed_mps: float | None = Field(default=None, ge=0, le=80)
     accuracy_m: float | None = Field(default=None, ge=0)
     at: dt.datetime
+    # v3: the server writes `sim`; a client may only say what it is, the rider web app.
+    source: Literal["pwa"] = "pwa"
 
 
 class RiderTransitionIn(BaseModel):
@@ -584,6 +586,7 @@ class AdminRider(BaseModel):
     current_order: str | None
     last_fix_s: int | None
     distance_m: int | None = None
+    source: Literal["sim", "pwa"] | None = None  # v3: where the last fix came from
 
 
 class AdminOrder(BaseModel):

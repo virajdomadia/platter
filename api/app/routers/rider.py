@@ -2,11 +2,12 @@
 
 import datetime as dt
 import uuid
+from typing import Any
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, Query, Request, Response
+from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from fastapi.responses import StreamingResponse
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import schemas as s
@@ -23,6 +24,7 @@ from app.models import (
     Restaurant,
     Rider,
     RiderLeg,
+    RiderOp,
     RiderPosition,
     RiderStatus,
 )
@@ -230,6 +232,7 @@ async def position(
             order_id=job.id if job else None,
             client_at=at,
             track_only=i > 0,
+            source=body.source,
         )
     # A real rider who reaches the kitchen is "at the door" on the board.
     legs = (
@@ -258,18 +261,66 @@ async def transition(
     body: s.RiderTransitionIn,
     who: auth.RiderUser = Depends(auth.require_rider),
     db: AsyncSession = Depends(get_session),
-) -> s.Job | None:
+    idempotency_key: str | None = Header(default=None, min_length=8, max_length=100),
+) -> Any:
     """Picked up (only once the kitchen marked it ready) / Delivered. Returns the next job, if a
-    waiting order was handed to this rider on delivery."""
+    waiting order was handed to this rider on delivery.
+
+    v3 `Idempotency-Key` (the offline queue's replays): the first request with a key writes a
+    `rider_ops` row with its answer in the transition's own transaction; the same key again gets
+    that answer back with no second transition or event. A key is one tap: reused for another
+    order or step it is a 422. A tap made stale by a reassign is a 409 `reassigned`."""
+    rider = who.rider
+    if idempotency_key is not None:
+        # One replay at a time per key, so two copies of a tap can't both get past the lookup.
+        await db.execute(
+            text("select pg_advisory_xact_lock(hashtext(:k))"), {"k": f"rider-op:{idempotency_key}"}
+        )
+        seen = await db.get(RiderOp, idempotency_key)
+        if seen is not None:
+            if (seen.rider_id, seen.order_id, seen.to_status) != (rider.id, order_id, body.to):
+                raise ApiError(
+                    422, "idempotency_key_reused", "This key was already used for another tap"
+                )
+            stored = seen.response
+            await db.rollback()  # ends the read (and the key's lock) before answering
+            return stored
     order = await db.get(Order, order_id)
-    if order is None or order.rider_id != who.rider.id:
-        raise not_found("No such job")
+    if order is None or order.rider_id != rider.id:
+        was_mine = (
+            order is not None
+            and (
+                await db.execute(
+                    select(RiderLeg.id).where(
+                        RiderLeg.order_id == order_id, RiderLeg.rider_id == rider.id
+                    )
+                )
+            ).first()
+        )
+        if was_mine:
+            raise ApiError(409, "reassigned", "This order was handed to another rider")
+        # Its own code: the offline queue drops this tap, but keeps its taps on a lapsed
+        # session (which is a plain `not_found` from require_rider).
+        raise ApiError(404, "no_such_job", "No such job")
     await sim.advance(db, order_ids=[order_id])
-    actor = Actor("rider", user_id=who.user.id, rider_id=who.rider.id)
+    actor = Actor("rider", user_id=who.user.id, rider_id=rider.id)
     await orders.transition(db, order_id, OrderStatus(body.to), actor)
+    await db.flush()
+    nxt = await current_job(db, rider)
+    out = (await views.job(db, nxt)).model_dump(mode="json") if nxt else None
+    if idempotency_key is not None:
+        db.add(
+            RiderOp(
+                idempotency_key=idempotency_key,
+                rider_id=rider.id,
+                order_id=order_id,
+                to_status=body.to,
+                response=out,
+                created_at=clock.now(),
+            )
+        )
     await db.commit()
-    nxt = await current_job(db, who.rider)
-    return await views.job(db, nxt) if nxt else None
+    return out
 
 
 @router.get("/earnings", response_model=s.Earnings)

@@ -241,3 +241,55 @@ async def test_a_broken_push_lookup_never_rolls_back_the_order_action(
     status = await db.execute(text("select status from orders where id = :o"), {"o": order.id})
     assert status.scalar_one() == "accepted"
     assert sent == []
+
+
+async def test_an_offer_push_opens_that_offer_and_can_accept_it(sent, world, app):
+    """v3 3.1: a real rider's offer notification carries the offer, so the tap opens it and its
+    Accept button answers it (web/public/sw.js). Demo riders still get none (above)."""
+    import uuid as _uuid
+
+    from app.core import clock
+    from app.models import Rider
+    from app.services import sim
+
+    db = world
+    customer = await subscribe(app, db, 1)
+    async with await make_client(app) as phone:
+        r = await phone.post(
+            "/auth/sign-up",
+            json={"email": "ravi.rider@example.com", "password": "correct horse", "name": "Ravi"},
+        )
+        assert r.status_code == 201, r.text
+        uid = (
+            await db.execute(text("select id from users where email = 'ravi.rider@example.com'"))
+        ).scalar_one()
+        await db.execute(text("update users set role = 'rider' where id = :u"), {"u": uid})
+        rider = Rider(
+            id=_uuid.uuid4(),
+            user_id=uid,
+            name="Ravi R",
+            phone="+91 90000 00000",
+            vehicle="Bike",
+            is_sim=False,
+            status="available",
+            speed_kmh=22,
+            created_at=clock.now(),
+        )
+        db.add(rider)
+        await db.commit()
+        await sim.upsert_position(db, rider.id, (12.9356, 77.6143), 0, 0.0, source="pwa")
+        await db.commit()
+        assert (await phone.post("/push/subscribe", json=sub(2))).status_code == 204
+        order = await real_place(db)
+        await orders.transition(db, order.id, S.accepted, Actor("system"), offer_to=rider)
+        await db.commit()
+        await push.drain(db)
+        offers = [p for e, p in sent if e.endswith("device-2")]
+        assert len(offers) == 1
+        offer_id = offers[0]["offer_id"]
+        assert offers[0]["url"] == f"/rider?offer={offer_id}" and offers[0]["actions"] == ["accept"]
+        # what the notification's Accept button does: the rider's own session accepts it
+        r = await phone.post(f"/rider/offers/{offer_id}/accept")
+        assert r.status_code == 200, r.text
+        assert r.json()["order_id"] == str(order.id)
+    await customer.aclose()

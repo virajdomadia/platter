@@ -57,8 +57,10 @@ async def upsert_position(
     order_id: uuid.UUID | None = None,
     client_at: dt.datetime | None = None,
     track_only: bool = False,
+    source: str = "sim",
 ) -> None:
-    """`track_only`: only a trail point (a second order on board, v3)."""
+    """`track_only`: only a trail point (a second order on board, v3). `source`: `sim`, or
+    `pwa` for the rider web app's own fixes (v3)."""
     now = clock.now()
     params = {
         "rider": rider_id,
@@ -68,18 +70,20 @@ async def upsert_position(
         "speed": speed_mps,
         "now": now,
         "client_at": client_at,
+        "source": source,
     }
     if not track_only:
         await db.execute(
             text(
                 """
                 insert into rider_positions
-                  (rider_id, loc, heading, speed_mps, recorded_at, client_at)
+                  (rider_id, loc, heading, speed_mps, recorded_at, client_at, source)
                 values (:rider, ST_SetSRID(ST_MakePoint(:lng, :lat), 4326)::geography, :heading,
-                        :speed, :now, :client_at)
+                        :speed, :now, :client_at, :source)
                 on conflict (rider_id) do update set loc = excluded.loc,
                   heading = excluded.heading, speed_mps = excluded.speed_mps,
-                  recorded_at = excluded.recorded_at, client_at = excluded.client_at
+                  recorded_at = excluded.recorded_at, client_at = excluded.client_at,
+                  source = excluded.source
                 """
             ),
             params,
@@ -87,8 +91,8 @@ async def upsert_position(
     if order_id is not None:
         await db.execute(
             text(
-                "insert into rider_track (order_id, rider_id, at, loc) values (:order, :rider,"
-                " :now, ST_SetSRID(ST_MakePoint(:lng, :lat), 4326)::geography)"
+                "insert into rider_track (order_id, rider_id, at, loc, source) values (:order,"
+                " :rider, :now, ST_SetSRID(ST_MakePoint(:lng, :lat), 4326)::geography, :source)"
             ),
             {**params, "order": order_id},
         )

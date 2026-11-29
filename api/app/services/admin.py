@@ -24,6 +24,7 @@ from app.models import (
     Restaurant,
     Rider,
     RiderLeg,
+    RiderPosition,
 )
 from app.models.geo import latlng
 from app.services import dispatch, eta, routing, views
@@ -110,6 +111,10 @@ async def riders(db: AsyncSession, near: tuple[float, float] | None = None) -> l
         distance = (
             round(routing.haversine(near, (fix.lat, fix.lng))) if near and fix is not None else None
         )
+        source = None
+        if fix is not None:
+            pos = None if r.is_sim else await db.get(RiderPosition, r.id)
+            source = pos.source if pos is not None else "sim"
         out.append(
             s.AdminRider(
                 id=str(r.id),
@@ -123,6 +128,7 @@ async def riders(db: AsyncSession, near: tuple[float, float] | None = None) -> l
                 current_order=current.get(r.id),
                 last_fix_s=0 if (r.is_sim and r.id in legs) else last,
                 distance_m=distance,
+                source=source,  # type: ignore[arg-type]
             )
         )
     if near is not None:
