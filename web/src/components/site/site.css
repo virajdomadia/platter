@@ -517,6 +517,12 @@
   }
   .home-chips .chip {
     flex: none;
+    scroll-snap-align: start;
+  }
+  .home-chips {
+    scroll-snap-type: x proximity;
+    /* a soft edge says "more this way" instead of a chip cut mid-word */
+    mask-image: linear-gradient(to right, #000 88%, transparent);
   }
   .home-search-row {
     grid-template-columns: minmax(0, 1fr) 120px;
@@ -572,7 +578,7 @@
   height: 44px;
   font-size: 28px;
   line-height: 1;
-  color: #8a8270; /* an empty star still reads at 3:1 on lemon */
+  color: #6e6754; /* an empty star reads at 4.5:1 on lemon */
   cursor: pointer;
 }
 .stars-row label.on {

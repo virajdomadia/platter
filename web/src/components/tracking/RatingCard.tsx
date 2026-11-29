@@ -10,7 +10,7 @@ function Stars({ name, legend, value, onChange }: { name: string; legend: string
   return (
     <fieldset className="stars">
       <legend className="label">{legend}</legend>
-      <div className="stars-row">
+      <div className="stars-row" role="radiogroup" aria-label={legend}>
         {[1, 2, 3, 4, 5].map((n) => (
           <label key={n} className={n <= value ? "on" : undefined}>
             <input type="radio" name={name} value={n} checked={value === n} onChange={() => onChange(n)} />

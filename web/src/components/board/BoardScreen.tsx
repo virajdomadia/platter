@@ -110,6 +110,7 @@ export function BoardScreen() {
   const refetchTimer = useRef<number | undefined>(undefined);
   const freshTimers = useRef<number[]>([]);
   const chime = useChime();
+  const [soundNoteHidden, setSoundNoteHidden] = useState(false); // the bell chip still says it
   const playChime = chime.play;
 
   const printed = useCallback(
@@ -252,11 +253,14 @@ export function BoardScreen() {
         </button>
       </RoleBar>
 
-      {!chime.on && (
+      {!chime.on && !soundNoteHidden && (
         <div className="tile lemon bd-sound" role="note">
           <span>Sound is off: a new order prints silently.</span>
           <button type="button" className="btn small" onClick={chime.toggle}>
             Turn on sound
+          </button>
+          <button type="button" className="btn small ghost" onClick={() => setSoundNoteHidden(true)}>
+            Not now
           </button>
         </div>
       )}
@@ -309,12 +313,13 @@ export function BoardScreen() {
               <b className="num">{today.orders}</b>
             </div>
             <div className="tile spring bd-stat">
-              <span className="label">Revenue</span>
+              <span className="label">Food sales today</span>
               <b className="num">{inr(today.revenue_paise)}</b>
+              <small className="muted">menu prices; paid to you once delivered</small>
             </div>
             <div className="tile spring bd-stat">
               <span className="label">Avg accept</span>
-              <b className="num">{today.avg_accept_s != null ? age(today.avg_accept_s) : "—"}</b>
+              <b className="num">{today.avg_accept_s != null ? age(today.avg_accept_s) : "-"}</b>
             </div>
           </section>
 

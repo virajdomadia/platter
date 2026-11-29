@@ -57,7 +57,7 @@ export function EarningsView({ path }: { path: "/restaurant/earnings" | "/rider/
         <section className="tile mint mn-stat spring">
           <span className="label">Earned</span>
           <b className="num">{inr(data.earned_paise)}</b>
-          <small>from delivered orders</small>
+          <small>from delivered orders, after Platter&apos;s cut</small>
         </section>
         <section className="tile lav mn-stat spring">
           <span className="label">Paid out</span>
@@ -70,7 +70,11 @@ export function EarningsView({ path }: { path: "/restaurant/earnings" | "/rider/
           Latest
         </h2>
         {data.entries.length === 0 ? (
-          <p className="muted">Nothing yet. Every delivered order adds a line here.</p>
+          <p className="muted">
+            Nothing yet. A line lands here when an order is delivered; orders still cooking or on the
+            way count once they arrive. The demo&apos;s older sample orders came before earnings were
+            tracked, so they aren&apos;t here.
+          </p>
         ) : (
           <table className="mn-table">
             <thead>
