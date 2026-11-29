@@ -250,6 +250,7 @@ class Order(Base):
     razorpay_payment_id: Mapped[str | None] = mapped_column(Text)
     reject_reason: Mapped[str | None] = mapped_column(Text)
     is_demo: Mapped[bool] = mapped_column(Boolean, default=False)  # the customer's is_demo
+    is_seed: Mapped[bool] = mapped_column(Boolean, default=False)  # the seeded history
     # v3: 1 or 2 while stacked with another order from the same kitchen on one rider (drop order).
     stack_seq: Mapped[int | None] = mapped_column(SmallInteger)
     created_at: Mapped[dt.datetime] = _ts(False)

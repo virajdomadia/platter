@@ -59,6 +59,18 @@ export function RiderApp() {
   useEffect(() => {
     void load();
   }, [load]);
+  // Opened with no signal: retry once the phone is back online (and every 10 s, as `online` can
+  // fire late or never on a flaky network), so the shift appears without a tap on Retry.
+  useEffect(() => {
+    if (me || !loadError) return;
+    const retry = () => void load();
+    window.addEventListener("online", retry);
+    const t = window.setInterval(retry, 10_000);
+    return () => {
+      window.removeEventListener("online", retry);
+      window.clearInterval(t);
+    };
+  }, [me, loadError, load]);
 
   // v3: opened from an offer notification (sw.js). Its Accept button answered already; say how
   // it went, once. A plain tap just lands here, on the offer card.
@@ -240,7 +252,7 @@ export function RiderApp() {
           )}
           <ShareTile on={share} onChange={setShare} uplink={uplink} awake={awake} />
           <InstallTile />
-          {job && <Actions job={job} busy={busy} onStep={transition} />}
+          {job && <Actions job={job} next={next} busy={busy} onStep={transition} />}
         </>
       )}
     </main>
@@ -298,7 +310,7 @@ function MapTile({ job, next, uplink }: { job: Job | null; next: Job | null; upl
   const kmh = self?.speed != null ? Math.round(self.speed * 3.6) : null;
 
   return (
-    <section className="tile flush rd-wide rd-map">
+    <section className={`tile flush rd-wide rd-map ${next ? "rd-map-short" : ""}`}>
       <Map label="Your delivery map" dark center={AREA_CENTRE} zoom={14} markers={markers} routes={routes} fit={fit} fitKey={fitKey}>
         <div className="rd-hud">
           {kmh !== null && <span className="num">{kmh} km/h</span>}
@@ -321,11 +333,18 @@ function useNow(every: number): number {
 
 // ── job / idle ───────────────────────────────────────────────────────────────────────────────
 
+// v3 batching: a ready order still waits for its partner; both leave the counter together.
+function waitingFor(job: Job, next: Job | null): Job | null {
+  return next && job.phase !== "to_customer" && next.status !== "ready" && next.status !== "picked_up" ? next : null;
+}
+
 function JobTile({ job, next }: { job: Job; next: Job | null }) {
-  const items = `${job.items_count} item${job.items_count === 1 ? "" : "s"}`;
+  const bagged = job.phase === "to_customer" ? job.items_count : job.items_count + (next?.items_count ?? 0);
+  const items = `${bagged} item${bagged === 1 ? "" : "s"}`;
+  const partner = waitingFor(job, next);
   const dropKm = km(haversine([job.restaurant.lat, job.restaurant.lng], [job.drop.lat, job.drop.lng]));
   const ride = job.leg ? ` · ${etaLabel(job.leg.duration_s, job.leg.method)} ride` : "";
-  const ready = job.status === "ready";
+  const ready = job.status === "ready" && !partner;
 
   if (job.phase === "to_customer") {
     return (
@@ -356,10 +375,11 @@ function JobTile({ job, next }: { job: Job; next: Job | null }) {
       <small>{heading}</small>
       <b>{job.restaurant.name}</b>
       <p>
-        {job.restaurant.line} · {items} · {ready ? "ready, go!" : "kitchen is cooking"}
+        {job.restaurant.line} · {items} · {ready ? "ready, go!" : partner && job.status === "ready" ? `waiting for ${partner.number}` : "kitchen is cooking"}
         {job.phase === "to_restaurant" ? ride : ""} · you earn {inr(job.pay_preview_paise + (next?.pay_preview_paise ?? 0))}
       </p>
-      <ItemList job={job} />
+      <ItemList job={job} bag={next ? job.number : undefined} />
+      {next && <ItemList job={next} bag={next.number} />}
       {next && <NextDrop next={next} first={job} />}
     </section>
   );
@@ -382,11 +402,11 @@ function NextDrop({ next, first }: { next: Job; first?: Job }) {
   );
 }
 
-function ItemList({ job }: { job: Job }) {
+function ItemList({ job, bag }: { job: Job; bag?: string }) {
   if (job.items.length === 0) return null;
   return (
     <details className="rd-items">
-      <summary>What&apos;s in the bag</summary>
+      <summary>What&apos;s in the bag{bag ? ` for ${bag}` : ""}</summary>
       <ul>
         {job.items.map((it, i) => (
           <li key={`${it.name}-${i}`}>
@@ -646,10 +666,17 @@ function ShareTile({
 
 // ── the two big buttons ──────────────────────────────────────────────────────────────────────
 
-function Actions({ job, busy, onStep }: { job: Job; busy: Step | null; onStep: (s: Step) => void }) {
-  const canPick = job.status === "ready";
+function Actions({ job, next, busy, onStep }: { job: Job; next: Job | null; busy: Step | null; onStep: (s: Step) => void }) {
+  const partner = waitingFor(job, next);
+  const canPick = job.status === "ready" && !partner;
   const canDrop = job.status === "picked_up";
-  const pickWhy = canPick ? "Food is ready" : job.status === "picked_up" ? "Already picked up" : "Kitchen is still cooking";
+  const pickWhy = canPick
+    ? "Food is ready"
+    : job.status === "picked_up"
+      ? "Already picked up"
+      : partner && job.status === "ready"
+        ? `Waiting for ${partner.number}`
+        : "Kitchen is still cooking";
   const dropWhy = canDrop ? `Hand it to ${job.customer_first_name}` : "After pickup";
   // One bar pinned to the bottom of the screen: the next step is always under the thumb.
   return (

@@ -59,13 +59,19 @@
   overflow: auto;
   min-height: 0;
   flex: 1;
+  /* scroll shadows: a soft edge shows there is more of the table to the side */
+  background:
+    linear-gradient(to right, var(--tile) 30%, rgb(255 255 255 / 0)) left / 32px 100% no-repeat local,
+    linear-gradient(to left, var(--tile) 30%, rgb(255 255 255 / 0)) right / 32px 100% no-repeat local,
+    radial-gradient(farthest-side at 0 50%, rgb(38 30 70 / 0.16), transparent) left / 12px 100% no-repeat scroll,
+    radial-gradient(farthest-side at 100% 50%, rgb(38 30 70 / 0.16), transparent) right / 12px 100% no-repeat scroll;
 }
 .ad-empty {
   padding: 8px 6px;
 }
 .ad-table {
   width: 100%;
-  min-width: 560px; /* scroll sideways rather than clip the age or the Reassign button */
+  min-width: 700px; /* the fixed columns take 540: the restaurant keeps ~160; scroll sideways */
   border-collapse: collapse;
   table-layout: fixed;
   font-size: 13px;

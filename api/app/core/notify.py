@@ -6,7 +6,11 @@ rider fix on channel `platter`. One connection per process listens on the direct
 stream subscribes and closed when the last one leaves, so an idle instance never keeps the
 database awake. A notification only wakes a loop: it still reads `order_events where seq >
 $cursor` (the durable log), so a lost one costs at most the 5-s safety poll. No direct URL, a
-failed connect or a dropped connection → the loops poll every second, with one log line.
+failed connect or a dropped connection (closed, or silent: a `select 1` every 30 s) → the loops
+poll every second, with one log line. Each instance holds one direct connection while any of its
+streams is open, outside PgBouncer: shortcut: no cap of our own, Neon's direct limit (~100 on
+the free tier) bounds concurrent instances, and a refused connect just polls; add a cap if
+instances ever approach it.
 """
 
 import asyncio
@@ -26,6 +30,7 @@ log = logging.getLogger(__name__)
 
 CHANNEL = "platter"
 RETRY_S = 60
+PING_S = 30
 FALLBACK = "streams poll every second"
 
 
@@ -68,6 +73,7 @@ class Listener:
         self._waiters: set[Waiter] = set()
         self._lock = asyncio.Lock()
         self._failed_at: float | None = None
+        self._pinged = 0.0
 
     async def subscribe(self, wants: Callable[[str], bool]) -> Waiter | None:
         """A waiter, or None when LISTEN is unavailable (the stream polls)."""
@@ -108,6 +114,18 @@ class Listener:
             return False
         self.live, self._failed_at = True, None
         return True
+
+    async def ping(self) -> None:
+        """A half-open connection (a NAT or proxy dropped it silently) never says so: probe it
+        every 30 s; a failure counts as a loss, so the loops drop to polling."""
+        raw = self._raw
+        if raw is None or time.monotonic() - self._pinged < PING_S:
+            return
+        self._pinged = time.monotonic()
+        try:
+            await asyncio.wait_for(raw.fetchval("select 1"), 5)
+        except Exception:  # noqa: BLE001 - any failure means the connection is gone
+            self._lost(raw)
 
     def _on(self, _conn: object, _pid: int, _channel: str, payload: str) -> None:
         for w in list(self._waiters):

@@ -2,10 +2,11 @@
 
 v3 measured, no model: prep is the average ± SD of the kitchen's own last 20 accepted → ready
 (`restaurants.prep_avg_s / prep_sd_s`, refreshed on every `ready`; the declared `prep_min` until it
-has 3). Travel speed is the rider's own: a sim's fixed `speed_kmh`; a real rider's median over
-their last 10 drops (`riders.median_speed_mps`), else the last reported speed clamped to 12–30 km/h
-(22 without one). The band is the ETA ± the prep SD still ahead plus 15 % of the ride, never less
-than a minute either side, so it never inverts. `eta_log` keeps what was promised at `accepted`
+has 3; real orders and the seeded history only, never live demo orders). Travel speed is the
+rider's own: a sim's fixed `speed_kmh`; a real rider's median over their last 10 drops
+(`riders.median_speed_mps`), else the last reported speed clamped to 12–30 km/h (22 without one).
+The band is the ETA ± the prep SD still ahead plus 15 % of the ride, never less than a minute
+either side, so it never inverts. `eta_log` keeps what was promised at `accepted`
 and at `picked_up`, and on delivery how long it really took. `method` is `line` when the leg is a
 straight-line fallback; the UI shows that as "≈".
 """
@@ -184,13 +185,16 @@ async def for_order(
 async def prep_stats(
     db: AsyncSession, restaurant_id, before: dt.datetime | None = None
 ) -> tuple[int, int] | None:
-    """Average and SD (s) of the kitchen's last 20 accepted → ready up to `before`; None under 3."""
+    """Average and SD (s) of the kitchen's last 20 accepted → ready up to `before`; None under 3.
+    Real orders and the seeded history only: a demo board tapped through in seconds, or a staged
+    demo order, must never move the prep quoted to real customers."""
     n, avg, sd = (
         await db.execute(
             text(
                 "select count(*), avg(s), coalesce(stddev_samp(s), 0) from ("
                 " select extract(epoch from ready_at - accepted_at) s from orders"
                 " where restaurant_id = :r and accepted_at is not null and ready_at is not null"
+                " and (not is_demo or is_seed)"
                 " and (cast(:before as timestamptz) is null or ready_at <= :before)"
                 " order by ready_at desc limit :k) t"
             ),

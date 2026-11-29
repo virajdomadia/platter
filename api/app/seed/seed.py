@@ -239,17 +239,28 @@ async def _route(a: tuple[float, float], b: tuple[float, float], offline: bool) 
 
 
 async def seed_history(db: AsyncSession, offline: bool) -> int:
-    rng = random.Random(20260917)
+    # Seeded people only: a real sign-up's Home address must never get fake orders.
     customers = (
         await db.execute(
             text(
-                "select u.id, u.name, a.line, ST_Y(a.loc::geometry), ST_X(a.loc::geometry)"
+                "select u.id, u.email, a.line, ST_Y(a.loc::geometry), ST_X(a.loc::geometry)"
                 " from users u join addresses a on a.user_id = u.id"
-                " where u.role = 'customer' and (a.label = 'Home') order by u.email"
-            )
+                " where u.role = 'customer' and a.label = 'Home' and u.is_demo"
+                " and u.email like :sims order by u.email"
+            ),
+            {"sims": f"%{demo.SIM_CUSTOMER_DOMAIN}"},
         )
     ).all()
-    demo_customer = next(c for c in customers if c[1] == AREA["demo_customer"]["name"])
+    demo_customer = (
+        await db.execute(
+            text(
+                "select u.id, u.email, a.line, ST_Y(a.loc::geometry), ST_X(a.loc::geometry)"
+                " from users u join addresses a on a.user_id = u.id"
+                " where u.email = :e and a.label = 'Home'"
+            ),
+            {"e": AREA["demo_customer"]["email"]},
+        )
+    ).one()
     restaurants = (
         await db.execute(
             text(
@@ -272,6 +283,7 @@ async def seed_history(db: AsyncSession, offline: bool) -> int:
         oid = uid("history", i)
         if await db.get(Order, oid):
             continue
+        rng = random.Random(f"20260917:{i}")  # per slot: a re-run draws what a fresh run would
         cust = demo_customer if i < DEMO_HISTORY else customers[rng.randrange(len(customers))]
         drop = (float(cust[3]), float(cust[4]))
         rider = riders[rng.randrange(len(riders))]
@@ -327,10 +339,10 @@ async def seed_history(db: AsyncSession, offline: bool) -> int:
                 " address_line, drop_loc, subtotal_paise, delivery_fee_paise, platform_fee_paise,"
                 " total_paise, distance_m, route_method, eta_s, note, reject_reason, created_at,"
                 " placed_at, accepted_at, preparing_at, ready_at, picked_up_at, delivered_at,"
-                " rejected_at, cancelled_at, is_demo) values (:id, :number, :user, :rest, :rider,"
-                f" :status, 'cod', :line, {point_sql('d')}, :sub, :fee, 500, :total, :dist,"
+                " rejected_at, cancelled_at, is_demo, is_seed) values (:id, :number, :user, :rest,"
+                f" :rider, :status, 'cod', :line, {point_sql('d')}, :sub, :fee, 500, :total, :dist,"
                 " :method, :eta, null, :reason, :placed, :placed, :accepted, :preparing, :ready,"
-                " :picked_up, :delivered, :rejected, :cancelled, true)"
+                " :picked_up, :delivered, :rejected, :cancelled, true, true)"
             ),
             {
                 "id": oid,

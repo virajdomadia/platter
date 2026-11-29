@@ -22,6 +22,11 @@
   height: 40dvh;
   min-height: 240px;
 }
+/* a two-bag job: both stops and the action bar fit on a phone's first screen */
+.rd-map.rd-map-short {
+  height: 200px;
+  min-height: 200px;
+}
 .rd-map.skeleton {
   background: linear-gradient(90deg, var(--ink-tile-2) 0%, #3a3552 50%, var(--ink-tile-2) 100%);
   background-size: 200% 100%;
@@ -307,7 +312,7 @@
   align-items: baseline;
   padding: 8px 10px;
   border-radius: 12px;
-  background: rgba(255, 255, 255, 0.6);
+  background: rgb(255 255 255 / 0.1); /* a tint, not a white card: the tile's own text stays AA */
   font-size: 13px;
   font-weight: 700;
 }

@@ -81,11 +81,12 @@ export function TrackingScreen({ initial }: { initial: OrderOut }) {
   }, [o.legs, status, delivered]);
   const findingRider = !o.rider && ["accepted", "preparing", "ready"].includes(status);
   const onTheRoad = !!o.rider && ["accepted", "preparing", "ready", "picked_up"].includes(status);
-  const weak = onTheRoad && live.fixAt > 0 && now - live.fixAt > WEAK_AFTER_MS;
-  const eta = live.eta;
-  const close = eta && eta.eta_s <= 180;
   // v3 batching: the rider drops another order first (never whose, or where).
   const dropBefore = !!o.stack && o.stack.stop > 1 && ["accepted", "preparing", "ready", "picked_up"].includes(status);
+  // v3 batching: stop 2 is shown no position on the way to stop 1, which is not a weak signal.
+  const weak = onTheRoad && !dropBefore && live.fixAt > 0 && now - live.fixAt > WEAK_AFTER_MS;
+  const eta = live.eta;
+  const close = eta && eta.eta_s <= 180;
 
   const remaining = useMemo(() => {
     if (!leg || !live.fix || status !== "picked_up") return null;
@@ -216,8 +217,8 @@ export function TrackingScreen({ initial }: { initial: OrderOut }) {
               {eta.method === "line" ? " · straight-line estimate" : ""}
             </small>
             {dropBefore && (
-              <small className="chip lemon" style={{ marginTop: 6, alignSelf: "flex-start" }}>
-                One more drop before yours: your rider carries two orders from {o.restaurant.name}
+              <small className="chip lemon" style={{ marginTop: 6, alignSelf: "flex-start", whiteSpace: "normal", maxWidth: "100%" }}>
+                One more drop before yours
               </small>
             )}
           </>

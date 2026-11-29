@@ -217,7 +217,7 @@ async def _order_positions(
             elif fix_ms > cursor.pos_ms:
                 moved = True
                 cursor.pos_ms = fix_ms
-            if moved:
+            if moved and not views.hidden_from_customer(leg, fix):
                 out.append(frame("rider", fix.model_dump(mode="json"), cursor.id))
     if moved or status_changed:
         restaurant = await db.get(Restaurant, order.restaurant_id)
@@ -360,6 +360,8 @@ async def stream(
                 yield frame("ping", {"at": now.isoformat()})
             if ticked:
                 tick += 1
+                if listener is not None:
+                    await listener.ping()
             if waiter is not None and listener is not None and listener.live:
                 # Animated scopes keep the 1-s tick (a sim gliding, the board, the map); otherwise
                 # the tick is only the safety poll. A notification wakes the loop in between.
