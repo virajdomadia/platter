@@ -213,10 +213,12 @@ async def refresh_speed(db: AsyncSession, rider_id) -> None:
     """The median speed of the rider's last 10 single drops (a second stop rode via the first)."""
     await db.execute(
         text(
+            # A drop tapped seconds after pickup says nothing about speed: rides under 10 s are
+            # skipped and each sample is capped at 30 m/s (numeric(5, 2) would overflow).
             "update riders set median_speed_mps = (select percentile_cont(0.5) within group"
-            " (order by v) from (select distance_m / greatest(1, extract(epoch from"
+            " (order by v) from (select least(30, distance_m / extract(epoch from"
             " delivered_at - picked_up_at)) v from orders where rider_id = :r and"
-            " delivered_at is not null and picked_up_at is not null and stack_seq is"
+            " delivered_at >= picked_up_at + interval '10 seconds' and stack_seq is"
             " distinct from 2 order by delivered_at desc limit :k) t) where id = :r"
         ),
         {"r": rider_id, "k": SPEED_SAMPLES},

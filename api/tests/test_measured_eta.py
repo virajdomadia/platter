@@ -117,6 +117,26 @@ async def test_the_promise_at_accept_is_logged_and_scored(world):
 
 
 @pytest.mark.db
+async def test_a_drop_tapped_right_after_pickup_is_not_a_speed(world):
+    db = world
+    order = await place(db)
+    rider = (await db.execute(text("select id from riders where is_sim limit 1"))).scalar_one()
+    await db.execute(
+        text(
+            "update orders set status = 'delivered', rider_id = :r, picked_up_at = :t,"
+            " delivered_at = :d where id = :o"
+        ),
+        {"r": rider, "t": clock.now(), "d": clock.now() + dt.timedelta(seconds=2), "o": order.id},
+    )
+    await eta.refresh_speed(db, rider)  # 2 km in 2 s would overflow the column
+    await db.commit()
+    speed = (
+        await db.execute(text("select median_speed_mps from riders where id = :r"), {"r": rider})
+    ).scalar_one()
+    assert speed is None
+
+
+@pytest.mark.db
 async def test_mean_absolute_error_at_accept_on_the_seeded_history(world):
     db = world
     made = await seed.seed_history(db, offline=True)
