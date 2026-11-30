@@ -7,7 +7,7 @@
 import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DishRow } from "@/components/site/RestaurantScreen";
 import { TrackingScreen } from "@/components/tracking/TrackingScreen";
 import { api, ApiError, errorMessage, type GroupLine, type GroupView, type OrderStart, type PaymentsConfig, type Quote, type RestaurantOut } from "@/lib/api";
@@ -29,6 +29,7 @@ function savedName(): string {
 export function GroupScreen({ code, fresh = false }: { code: string; fresh?: boolean }) {
   const [view, setView] = useState<GroupView | null>(null);
   const [gone, setGone] = useState(false);
+  const [stopped, setStopped] = useState(false); // this phone is the host that stopped it
   const [menu, setMenu] = useState<RestaurantOut | null>(null);
   const [paying, setPaying] = useState(false);
 
@@ -66,13 +67,38 @@ export function GroupScreen({ code, fresh = false }: { code: string; fresh?: boo
   const stop = async () => {
     try {
       await api(`/groups/${code}`, { method: "DELETE" });
-      toast("Stopped sharing", "The link no longer works for anyone.", "ok");
+      setStopped(true);
       setGone(true);
     } catch (err) {
       toast("Couldn't stop sharing", errorMessage(err));
     }
   };
 
+  const said = useCartNews(view);
+  const joined = !!view?.me;
+  const cartHeading = useRef<HTMLHeadingElement>(null);
+  const loaded = !!view;
+  const wasJoined = useRef<boolean | null>(null); // null until the first load
+  useEffect(() => {
+    if (!loaded) return;
+    if (joined && wasJoined.current === false) cartHeading.current?.focus(); // the join form just went away
+    wasJoined.current = joined;
+  }, [joined, loaded]);
+
+  if (gone && stopped) {
+    return (
+      <main id="main" className="page narrow">
+        <div className="tile peach spring">
+          <h1 style={{ fontSize: 22 }}>You stopped sharing</h1>
+          <p style={{ marginTop: 4 }}>The link no longer works for anyone, and the group cart is gone.</p>
+          <div className="row" style={{ marginTop: 12, flexWrap: "wrap", gap: 8 }}>
+            {view && <Link className="btn" href={`/r/${view.restaurant.slug}`}>Start again</Link>}
+            <Link className="btn ghost" href="/">Browse kitchens</Link>
+          </div>
+        </div>
+      </main>
+    );
+  }
   if (gone) {
     return (
       <main id="main" className="page narrow">
@@ -102,7 +128,7 @@ export function GroupScreen({ code, fresh = false }: { code: string; fresh?: boo
           <Image src={view.restaurant.cover.url} alt="" width={96} height={72} style={{ width: 64, height: 48, borderRadius: 12, objectFit: "cover" }} />
         )}
         <div style={{ minWidth: 0 }}>
-          <h1 style={{ fontSize: 20 }}>Ordering together from {view.restaurant.name}</h1>
+          <h1 style={{ fontSize: 20 }}>Ordering together from {view.restaurant.name}{open ? "" : " (closed)"}</h1>
           <p style={{ fontSize: 13, color: "var(--ink2)" }}>
             {view.host_name} checks out and pays · {view.members.length} {view.members.length === 1 ? "person" : "people"} in
           </p>
@@ -117,8 +143,9 @@ export function GroupScreen({ code, fresh = false }: { code: string; fresh?: boo
 
       {view.status === "expired" && (
         <div className="tile peach spring">
-          <h2 style={{ fontSize: 18 }}>This group link expired</h2>
-          <p style={{ fontSize: 14 }}>A shared cart stays open for an hour after its last change (three hours at most), and tracking ends a day after delivery. Ask {view.host_name} to start a new one.</p>
+          <h2 style={{ fontSize: 18 }}>This group link has closed</h2>
+          <p style={{ fontSize: 14 }}>Nothing more can be added. Ask {view.host_name} for a new link, or order for yourself.</p>
+          <Link className="btn" href="/" style={{ marginTop: 12 }}>Browse kitchens</Link>
         </div>
       )}
 
@@ -126,7 +153,8 @@ export function GroupScreen({ code, fresh = false }: { code: string; fresh?: boo
 
       {open && !view.me && <JoinTile host={view.host_name} onJoin={(name) => act(`/groups/${code}/join`, { body: { name } })} />}
 
-      <Cart view={view} onRemove={(line) => act(`/groups/${code}/items/${line.id}`, { method: "DELETE" })} />
+      <p className="sr-only" role="status" aria-live="polite">{said}</p>
+      <Cart view={view} headingRef={cartHeading} onRemove={(line) => act(`/groups/${code}/items/${line.id}`, { method: "DELETE" })} />
 
       {open && view.me && menu && (
         <>
@@ -155,11 +183,11 @@ export function GroupScreen({ code, fresh = false }: { code: string; fresh?: boo
 
       {open && count > 0 && (
         view.is_host ? (
-          <button className="cartbar" onClick={() => setPaying(true)}>
+          <button className="cartbar" onClick={() => setPaying(true)} aria-label={`Check out: ${count} ${count === 1 ? "item" : "items"}, ${inr(view.subtotal_paise)}`}>
             <span className="num">{count} {count === 1 ? "item" : "items"} · {inr(view.subtotal_paise)}</span>
             <span className="go">Checkout →</span>
           </button>
-        ) : (
+        ) : view.me && (
           <div className="cartbar" role="status">
             <span className="num">
               You: {mine.reduce((n, l) => n + l.qty, 0)} · {inr(mine.reduce((n, l) => n + l.qty * l.price_paise, 0))}
@@ -184,16 +212,43 @@ function CheckoutSheet({ code, view, onClose, onChanged }: { code: string; view:
   const [busy, setBusy] = useState(false);
   const [pending, setPending] = useState<OrderStart | null>(null);
   const struck = view.items.some((i) => !i.available);
+  const sheet = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     api<Quote>(`/groups/${code}/quote`, { method: "POST" }).then(setQuote, (err) => setProblem(errorMessage(err)));
     api<PaymentsConfig>("/orders/config").then(setConfig, () => setConfig({ razorpay_key_id: null }));
   }, [code, view.items.length, view.subtotal_paise]);
   useEffect(() => {
-    const esc = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", esc);
-    return () => window.removeEventListener("keydown", esc);
+    // a modal sheet: focus moves in, Tab stays in, and focus goes back to the bar on close
+    const back = document.activeElement as HTMLElement | null;
+    sheet.current?.querySelector<HTMLElement>("button")?.focus();
+    const keys = (e: KeyboardEvent) => {
+      if (e.key === "Escape") return onClose();
+      if (e.key !== "Tab" || !sheet.current) return;
+      const all = [...sheet.current.querySelectorAll<HTMLElement>("button:not([disabled]), textarea, a[href]")].filter((el) => el.tabIndex >= 0);
+      const [first, last] = [all[0], all[all.length - 1]];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last?.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first?.focus();
+      }
+    };
+    window.addEventListener("keydown", keys);
+    return () => {
+      window.removeEventListener("keydown", keys);
+      back?.focus();
+    };
   }, [onClose]);
+  const canRazorpay = !!config?.razorpay_key_id;
+  const arrows = (e: React.KeyboardEvent) => {
+    if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key) || !canRazorpay) return;
+    e.preventDefault();
+    const next = payment === "cod" ? "razorpay" : "cod";
+    setPayment(next);
+    sheet.current?.querySelector<HTMLElement>(`[data-pay="${next}"]`)?.focus();
+  };
 
   const pay = (start: OrderStart) =>
     payOnline(start, (id) => router.push(`/orders/${id}`), () => {
@@ -229,7 +284,7 @@ function CheckoutSheet({ code, view, onClose, onChanged }: { code: string; view:
   return (
     <>
       <div className="sheet-dim" onClick={onClose} />
-      <div className="sheet" role="dialog" aria-modal="true" aria-labelledby="gpay-h">
+      <div className="sheet" role="dialog" aria-modal="true" aria-labelledby="gpay-h" ref={sheet}>
         <div className="between" style={{ margin: "0 4px 10px" }}>
           <h2 id="gpay-h" style={{ fontSize: 18 }}>Check out for {view.members.length} {view.members.length === 1 ? "person" : "people"}</h2>
           <button className="chip white" onClick={onClose} aria-label="Close checkout">✕</button>
@@ -263,12 +318,12 @@ function CheckoutSheet({ code, view, onClose, onChanged }: { code: string; view:
                   <div className="skeleton" style={{ height: 90 }} />
                 )}
               </section>
-              <div className="grid2" role="radiogroup" aria-label="How to pay">
-                <button className={`tile mint pay ${payment === "cod" ? "on" : ""}`} role="radio" aria-checked={payment === "cod"} onClick={() => setPayment("cod")}>
+              <div className="grid2" role="radiogroup" aria-label="How to pay" onKeyDown={arrows}>
+                <button className={`tile mint pay ${payment === "cod" ? "on" : ""}`} role="radio" data-pay="cod" aria-checked={payment === "cod"} tabIndex={payment === "cod" ? 0 : -1} onClick={() => setPayment("cod")}>
                   <span aria-hidden="true">💵</span>Cash<small>pay the rider</small>
                 </button>
-                <button className={`tile sky pay ${payment === "razorpay" ? "on" : ""}`} role="radio" aria-checked={payment === "razorpay"} disabled={!config?.razorpay_key_id} onClick={() => setPayment("razorpay")}>
-                  <span aria-hidden="true">💳</span>Razorpay<small>{config?.razorpay_key_id ? "test mode" : "off in this demo"}</small>
+                <button className={`tile sky pay ${payment === "razorpay" ? "on" : ""}`} role="radio" data-pay="razorpay" aria-checked={payment === "razorpay"} tabIndex={payment === "razorpay" ? 0 : -1} disabled={!canRazorpay} onClick={() => setPayment("razorpay")}>
+                  <span aria-hidden="true">💳</span>Razorpay<small>{canRazorpay ? "test mode" : "off in this demo"}</small>
                 </button>
               </div>
               <label className="tile" style={{ display: "grid", gap: 6 }}>
@@ -348,7 +403,7 @@ function JoinTile({ host, onJoin }: { host: string; onJoin: (name: string) => Pr
       <h2 style={{ fontSize: 18 }}>{host} is ordering. Want something?</h2>
       <label className="field">
         <span className="label">Your name</span>
-        <input className="input" value={name} onChange={(e) => setName(e.target.value)} maxLength={40} autoComplete="given-name" required aria-describedby="join-help" />
+        <input className="input" autoFocus value={name} onChange={(e) => setName(e.target.value)} maxLength={40} autoComplete="given-name" required aria-describedby="join-help" />
         <small id="join-help" className="muted">Shown next to your dishes. No account needed.</small>
       </label>
       <button className="btn" disabled={busy || !name.trim()}>{busy ? "Joining…" : "Join the order"}</button>
@@ -356,7 +411,34 @@ function JoinTile({ host, onJoin }: { host: string; onJoin: (name: string) => Pr
   );
 }
 
-function Cart({ view, onRemove }: { view: GroupView; onRemove: (line: GroupLine) => void }) {
+/** What other people just changed, for a screen reader: "Meera added Paneer Tikka. 4 items, ₹1,146".
+ * Changes within a second are said together. */
+function useCartNews(view: GroupView | null): string {
+  const [said, setSaid] = useState("");
+  const before = useRef<GroupLine[] | null>(null);
+  const pending = useRef<string[]>([]);
+  useEffect(() => {
+    if (!view) return;
+    const was = before.current;
+    before.current = view.items;
+    if (!was) return;
+    const qty = (lines: GroupLine[], id: string) => lines.find((l) => l.id === id)?.qty ?? 0;
+    pending.current.push(
+      ...view.items.filter((l) => !l.mine && l.qty > qty(was, l.id)).map((l) => `${l.member_name} added ${l.name}`),
+      ...was.filter((l) => !l.mine && qty(view.items, l.id) < l.qty).map((l) => `${l.name} taken out of ${l.member_name}'s part`),
+    );
+    if (!pending.current.length) return;
+    const count = view.items.reduce((n, i) => n + i.qty, 0);
+    const t = setTimeout(() => {
+      setSaid(`${pending.current.join(". ")}. ${count} ${count === 1 ? "item" : "items"}, ${inr(view.subtotal_paise)}`);
+      pending.current = [];
+    }, 1000);
+    return () => clearTimeout(t);
+  }, [view]);
+  return said;
+}
+
+function Cart({ view, onRemove, headingRef }: { view: GroupView; onRemove: (line: GroupLine) => void; headingRef: React.Ref<HTMLHeadingElement> }) {
   const byMember = useMemo(() => {
     const out = new Map<string, GroupLine[]>();
     for (const l of view.items) out.set(l.member_name, [...(out.get(l.member_name) ?? []), l]);
@@ -365,7 +447,7 @@ function Cart({ view, onRemove }: { view: GroupView; onRemove: (line: GroupLine)
   const open = view.status === "open";
   return (
     <section className="tile totals group-cart" aria-labelledby="gcart-h">
-      <h2 id="gcart-h" className="label" style={{ marginBottom: 6 }}>The cart</h2>
+      <h2 id="gcart-h" className="label" style={{ marginBottom: 6 }} ref={headingRef} tabIndex={-1}>The cart</h2>
       {byMember.length === 0 && <p className="muted" style={{ fontSize: 13 }}>Nothing in it yet. {view.me ? "Add a dish from the menu below." : "Join to add a dish."}</p>}
       {byMember.map(([member, lines]) => (
         <div key={member} className="group-member">
@@ -383,7 +465,7 @@ function Cart({ view, onRemove }: { view: GroupView; onRemove: (line: GroupLine)
               <span className="row" style={{ gap: 6 }}>
                 <span className="num">{inr(l.qty * l.price_paise)}</span>
                 {open && (l.mine || view.is_host) && (
-                  <button className="chip white" onClick={() => onRemove(l)} aria-label={`Remove ${l.qty} × ${l.name} (${member})`}>
+                  <button className="chip white group-x" onClick={() => onRemove(l)} aria-label={`Remove ${l.qty} × ${l.name} (${member})`}>
                     {l.available ? "✕" : "Remove"}
                   </button>
                 )}
