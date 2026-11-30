@@ -19,7 +19,7 @@ from app.core.errors import ApiError, not_found
 from app.models import MenuCategory, MenuItem, Order, OrderStatus, Restaurant
 from app.routers import sse
 from app.routers.discovery import menu_item
-from app.services import auth, demo, hours, ledger, limits, orders, refunds, sim, views
+from app.services import auth, demo, groups, hours, ledger, limits, orders, refunds, sim, views
 from app.services import menu as menu_service
 from app.services import stream as stream_service
 from app.services.events import Actor
@@ -242,6 +242,8 @@ async def update_item(
             value = patch[field]
             setattr(item, field, value.strip() if isinstance(value, str) else value)
     item.description = item.description or None
+    off = not item.is_available
+    await groups.menu_changed(db, r.id, "item_unavailable" if off else "menu_changed")
     await db.commit()
     if not r.is_sandbox:
         await revalidate(settings, r.slug)
@@ -289,6 +291,7 @@ async def delete_item(
     await _limit(request, db, settings)
     r = await _editing(owner, db)
     await db.delete(await menu_service.item_of(db, r, item_id))
+    await groups.menu_changed(db, r.id, "item_unavailable")
     return await _saved(db, settings, r)
 
 
@@ -392,6 +395,8 @@ async def update_details(
         r.is_open = body.is_open
     if body.prep_min is not None:
         r.prep_min = body.prep_min
+    shut = not orders.is_open(r)
+    await groups.menu_changed(db, r.id, "restaurant_closed" if shut else "menu_changed")
     return await _saved(db, settings, r)
 
 

@@ -59,6 +59,16 @@ export function GroupScreen({ code, fresh = false }: { code: string; fresh?: boo
     }
   };
 
+  const stop = async () => {
+    try {
+      await api(`/groups/${code}`, { method: "DELETE" });
+      toast("Stopped sharing", "The link no longer works for anyone.", "ok");
+      setGone(true);
+    } catch (err) {
+      toast("Couldn't stop sharing", errorMessage(err));
+    }
+  };
+
   if (gone) {
     return (
       <main id="main" className="page narrow">
@@ -75,6 +85,7 @@ export function GroupScreen({ code, fresh = false }: { code: string; fresh?: boo
   const open = view.status === "open";
   const mine = view.items.filter((i) => i.mine);
   const count = view.items.reduce((n, i) => n + i.qty, 0);
+  const struck = new Set(view.items.filter((i) => !i.available).map((i) => i.menu_item_id));
 
   return (
     <main id="main" className="page narrow menu-page group-page">
@@ -103,7 +114,7 @@ export function GroupScreen({ code, fresh = false }: { code: string; fresh?: boo
         </div>
       )}
 
-      {open && <ShareTile code={code} big={fresh && view.is_host} />}
+      {open && <ShareTile code={code} big={fresh && view.is_host} onStop={view.is_host ? () => stop() : undefined} />}
 
       {open && !view.me && <JoinTile host={view.host_name} onJoin={(name) => act(`/groups/${code}/join`, { body: { name } })} />}
 
@@ -124,7 +135,9 @@ export function GroupScreen({ code, fresh = false }: { code: string; fresh?: boo
                 {c.items.map((item) => {
                   const qty = mine.find((l) => l.menu_item_id === item.id)?.qty ?? 0;
                   const delta = (d: number) => act(`/groups/${code}/items`, { body: { menu_item_id: item.id, qty_delta: d } });
-                  return <DishRow key={item.id} item={item} qty={qty} disabled={!view.restaurant.open} onAdd={() => delta(1)} onQty={(q) => delta(q - qty)} />;
+                  // the menu was read once; the live cart knows a dish switched off since
+                  const live = struck.has(item.id) ? { ...item, is_available: false } : item;
+                  return <DishRow key={item.id} item={live} qty={qty} disabled={!view.restaurant.open} onAdd={() => delta(1)} onQty={(q) => delta(q - qty)} />;
                 })}
               </div>
             </section>
@@ -151,7 +164,8 @@ export function GroupScreen({ code, fresh = false }: { code: string; fresh?: boo
   );
 }
 
-function ShareTile({ code, big }: { code: string; big: boolean }) {
+function ShareTile({ code, big, onStop }: { code: string; big: boolean; onStop?: () => void }) {
+  const [sure, setSure] = useState(false); // two taps: stopping can't be undone
   const url = typeof window === "undefined" ? `/o/${code}` : `${window.location.origin}/o/${code}`;
   const copy = async () => {
     try {
@@ -178,6 +192,11 @@ function ShareTile({ code, big }: { code: string; big: boolean }) {
       <div className="row" style={{ gap: 6 }}>
         {canShare && <button className="btn small" onClick={share}>Share</button>}
         <button className={`btn small ${canShare ? "ghost" : ""}`} onClick={copy}>Copy link</button>
+        {onStop && (
+          <button className={`btn small ${sure ? "coral" : "ghost"}`} onClick={sure ? onStop : () => setSure(true)} onBlur={() => setSure(false)}>
+            {sure ? "Tap again to stop" : "Stop sharing"}
+          </button>
+        )}
       </div>
     </div>
   );

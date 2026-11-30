@@ -329,6 +329,31 @@ async def remove(db: AsyncSession, g: Group, viewer: Viewer, line_id: uuid.UUID)
     event(db, g.id, "item_removed", {"line_id": str(line_id)})
 
 
+async def revoke(db: AsyncSession, g: Group, viewer: Viewer) -> None:
+    """Stop sharing: the host only; afterwards the link is the same 404 as an unknown one."""
+    if not viewer.is_host:
+        raise ApiError(403, "host_only", "Only the host can stop sharing this link")
+    g.revoked_at = clock.now()
+    event(db, g.id, "revoked", {})
+
+
+async def menu_changed(db: AsyncSession, restaurant_id: uuid.UUID, kind: str) -> None:
+    """The kitchen switched a dish off, closed, or edited its menu: logged on every open group of
+    that restaurant. Phones see it on their next tick (the view reads availability live), and
+    checkout refuses a struck line."""
+    ids = (
+        await db.execute(
+            select(Group.id).where(
+                Group.restaurant_id == restaurant_id,
+                Group.status == "open",
+                Group.revoked_at.is_(None),
+            )
+        )
+    ).scalars()
+    for gid in ids:
+        event(db, gid, kind, {})
+
+
 def _drop(g: Group) -> tuple[float, float]:
     return latlng(g.drop_loc)
 
