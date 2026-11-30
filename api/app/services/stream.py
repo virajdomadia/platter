@@ -42,6 +42,7 @@ from app.services import eta as eta_service
 from app.services import push, routing, sim, views
 from app.services.dispatch import OFFER_KINDS
 from app.services.events import STATUS_KINDS
+from app.services.routing import LatLng
 
 TICK_S = 1.0
 SAFETY_POLL_S = 5.0
@@ -87,7 +88,10 @@ def frame(event: str, data: Any, event_id: str | None = None) -> str:
     return f"{head}event: {event}\ndata: {body}\n\n"
 
 
-def event_frame(ev: OrderEvent, cursor: Cursor, scope: ScopeKind = "admin") -> str | None:
+def event_frame(
+    ev: OrderEvent, cursor: Cursor, scope: ScopeKind = "admin", door: LatLng | None = None
+) -> str | None:
+    """`door`: a group member's stream, whose map never comes near the host's door."""
     oid = str(ev.order_id)
     if ev.kind in OFFER_KINDS:
         p = ev.payload
@@ -120,6 +124,8 @@ def event_frame(ev: OrderEvent, cursor: Cursor, scope: ScopeKind = "admin") -> s
         polyline = p.get("polyline") or ""
         if scope in CUSTOMER:  # a stack's second customer never sees the first one's door
             polyline = routing.own_part(polyline, p.get("stops"))
+        if door is not None:
+            polyline = views.away_from_door(polyline, door)
         data = {
             "order_id": oid,
             "leg_id": p.get("leg_id"),
@@ -198,6 +204,7 @@ async def _order_positions(
     status_changed: bool,
     last_eta: list,
     watch: dict | None = None,
+    door: LatLng | None = None,
 ) -> list[str]:
     """`watch` learns the order's rider (whose fixes wake the loop) and whether a sim is moving."""
     order = await db.get(Order, order_id, populate_existing=True)
@@ -221,7 +228,8 @@ async def _order_positions(
             elif fix_ms > cursor.pos_ms:
                 moved = True
                 cursor.pos_ms = fix_ms
-            if moved and not views.hidden_from_customer(leg, fix):
+            near = door and routing.haversine(door, (fix.lat, fix.lng)) <= views.DOOR_FUZZ_M
+            if moved and not near and not views.hidden_from_customer(leg, fix):
                 out.append(frame("rider", fix.model_dump(mode="json"), cursor.id))
     if moved or status_changed:
         restaurant = await db.get(Restaurant, order.restaurant_id)
@@ -286,8 +294,12 @@ async def stream(
 
     # Prime: a fresh page needs no second request. An order stream opens with the whole order;
     # the others with the current log position. A reconnect (cursor given) replays instead.
+    door = None
     async with factory() as db:
         await _advance(db, scope)
+        if scope.kind == "member":
+            placed = await db.get(Order, scope.id)
+            door = latlng(placed.drop_loc) if placed is not None else None
         if cursor is None:
             if scope.kind in CUSTOMER:
                 order = await db.get(Order, scope.id)
@@ -337,7 +349,7 @@ async def stream(
                     cursor.seq = ev.seq
                     if ev.kind in STATUS_KINDS or ev.kind in ("route", "stacked"):
                         status_changed = True
-                    out = event_frame(ev, cursor, scope.kind)
+                    out = event_frame(ev, cursor, scope.kind, door)
                     if out:
                         yield out
                 if scope.kind in CUSTOMER:
@@ -348,6 +360,7 @@ async def stream(
                         status_changed,
                         last_eta,
                         watch,
+                        door,
                     ):
                         yield out
                 elif scope.kind == "restaurant" and ticked and tick % RESTAURANT_RIDERS_EVERY == 0:
