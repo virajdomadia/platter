@@ -60,6 +60,7 @@ def delivery_fee_paise(distance_m: int) -> int:
 class QuoteLine:
     item: MenuItem
     qty: int
+    member_name: str | None = None  # v4: a group order keeps one line per member
 
 
 @dataclass
@@ -197,6 +198,7 @@ async def create(
     payment: PaymentKind,
     note: str | None,
     actor: Actor,
+    group_id: uuid.UUID | None = None,
 ) -> Order:
     """Insert the order from a server-side quote (client totals are never read). COD is `placed`
     at once; Razorpay waits in `pending_payment` for `mark_paid`. The caller commits."""
@@ -223,6 +225,7 @@ async def create(
         note=(note or "").strip()[:280] or None,
         created_at=now,
         placed_at=now if payment == PaymentKind.cod else None,
+        group_id=group_id,
     )
     db.add(order)
     await db.flush()
@@ -235,6 +238,7 @@ async def create(
                 price_paise=line.item.price_paise,
                 qty=line.qty,
                 is_veg=line.item.is_veg,
+                member_name=line.member_name,
             )
         )
     if order.status == S.placed:

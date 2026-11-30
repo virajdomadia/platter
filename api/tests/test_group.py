@@ -5,12 +5,15 @@ member's name and reach the other phone's stream; a member can't remove someone 
 the host is told it can check out; unknown codes are 404 and the per-IP limiter trips.
 """
 
+import asyncio
 import datetime as dt
 import json
 import secrets
+import uuid
 
 import pytest
 from httpx import AsyncClient
+from sqlalchemy import select, text
 
 from app.core import clock
 from app.services import groups
@@ -316,3 +319,224 @@ async def test_stop_sharing_makes_the_link_a_404_and_only_the_host_can(world, cl
     for phone in (client, b):
         assert (await phone.get(f"/groups/{code}")).status_code == 404
     await b.aclose()
+
+
+# --- U3: host checkout, shared tracking -----------------------------------------------------------
+
+SECRET_KEYS = {
+    "payment",
+    "totals",
+    "total_paise",
+    "subtotal_paise",
+    "delivery_fee_paise",
+    "note",
+    "refund",
+    "rating",
+    "phone",
+    "phone_masked",
+    "email",
+    "razorpay",
+    "address_line",
+    "line",
+}
+
+
+def keys_in(value) -> set[str]:  # type: ignore[no-untyped-def]
+    if isinstance(value, dict):
+        return set(value) | {k for v in value.values() for k in keys_in(v)}
+    if isinstance(value, list):
+        return {k for v in value for k in keys_in(v)}
+    return set()
+
+
+async def checkout(c: AsyncClient, code: str, **body):  # type: ignore[no-untyped-def]
+    return await c.post(f"/groups/{code}/checkout", json={"payment": "cod", **body})
+
+
+async def _never() -> bool:
+    return False
+
+
+async def _tick(_: float) -> None:
+    clock.advance(1)
+
+
+async def test_only_the_host_checks_out_into_one_order_with_names(world, client, app):
+    db = world
+    view = await start(db, client)
+    code = view["code"]
+    b = await friend(app, code)
+    dish = (await item_ids(db, await restaurant(db, "dosa-camp"), 2))[1]
+    assert (await add(b, code, dish, 2)).status_code == 200
+    anon = await make_client(app)
+    for who in (b, anon):
+        refused = await checkout(who, code)
+        assert refused.status_code == 403, refused.text
+        assert (await who.post(f"/groups/{code}/quote")).status_code == 403
+    quote = (await client.post(f"/groups/{code}/quote")).json()
+    done = await checkout(
+        client, code, note="Ring twice", expected_total_paise=quote["total_paise"]
+    )
+    assert done.status_code == 201, done.text
+    order = done.json()["order"]
+    assert order["status"] == "placed"
+    assert order["totals"]["total_paise"] == quote["total_paise"]
+    names = sorted((i["member_name"], i["qty"]) for i in order["items"])
+    assert names == [("Ananya", 1), ("Rahul", 2)]
+    assert order["group"] == {"code": code, "members": ["Ananya", "Rahul"]}
+    gid = await world.scalar(text("select group_id from orders where id = :o"), {"o": order["id"]})
+    assert gid is not None
+    late = await add(b, code, dish)
+    assert late.status_code == 409 and late.json()["error"]["code"] == "checked_out"
+    # the host's own order page carries the group too
+    mine = (await client.get(f"/orders/{order['id']}")).json()
+    assert mine["group"]["members"] == ["Ananya", "Rahul"]
+    for x in (b, anon):
+        await x.aclose()
+
+
+async def test_two_host_taps_make_one_order(world, client):
+    view = await start(world, client)
+    code = view["code"]
+    a, b = await asyncio.gather(checkout(client, code), checkout(client, code))
+    assert sorted([a.status_code, b.status_code]) == [201, 409]
+    n = await world.scalar(text("select count(*) from orders where group_id is not null"))
+    assert n == 1
+
+
+async def test_an_add_racing_checkout_is_in_the_order_or_refused_never_orphaned(world, client, app):
+    db = world
+    dish = (await item_ids(db, await restaurant(db, "dosa-camp"), 2))[1]
+    for _ in range(6):
+        view = await start(db, client)
+        code = view["code"]
+        b = await friend(app, code)
+        added, placed = await asyncio.gather(add(b, code, dish), checkout(client, code))
+        assert placed.status_code == 201, placed.text
+        assert added.status_code in (200, 409), added.text
+        in_order = await db.scalar(
+            text(
+                "select coalesce(sum(qty), 0) from order_items where order_id = :o"
+                " and member_name = 'Rahul'"
+            ),
+            {"o": placed.json()["order"]["id"]},
+        )
+        in_cart = await db.scalar(
+            text(
+                "select coalesce(sum(gi.qty), 0) from group_items gi join group_members m"
+                " on m.id = gi.member_id join groups g on g.id = gi.group_id"
+                " where g.code = :c and m.name = 'Rahul'"
+            ),
+            {"c": code},
+        )
+        assert in_order == in_cart == (1 if added.status_code == 200 else 0)
+        await b.aclose()
+
+
+async def test_a_struck_line_blocks_checkout_until_removed(world, client, app):
+    db = world
+    view = await start(db, client)
+    code = view["code"]
+    b = await friend(app, code)
+    dish = (await item_ids(db, await restaurant(db, "dosa-camp"), 2))[1]
+    line = next(i for i in (await add(b, code, dish)).json()["items"] if i["mine"])
+    await db.execute(text("update menu_items set is_available = false where id = :i"), {"i": dish})
+    await db.commit()
+    blocked = await checkout(client, code)
+    assert blocked.status_code == 409
+    err = blocked.json()["error"]
+    assert err["code"] == "items_unavailable" and err["details"]["ids"] == [line["id"]]
+    assert (await client.delete(f"/groups/{code}/items/{line['id']}")).status_code == 200
+    done = await checkout(client, code)
+    assert done.status_code == 201
+    assert [i["member_name"] for i in done.json()["order"]["items"]] == ["Ananya"]
+    await b.aclose()
+
+
+async def test_members_see_tracking_without_payment_or_contact(world, client, app, factory):
+    from app import schemas as sch
+    from app.models import Order, OrderStatus, Rider
+    from app.services import orders
+    from app.services import stream as st
+    from app.services.events import SYSTEM
+
+    db = world
+    # the schema itself has no such field, anywhere
+    assert not keys_in(sch.MemberOrderOut.model_json_schema()) & SECRET_KEYS
+    view = await start(db, client)
+    code = view["code"]
+    b = await friend(app, code)
+    placed = await checkout(client, code, note="Call 98450 12345")
+    oid = uuid.UUID(placed.json()["order"]["id"])
+    sim_rider = await db.scalar(select(Rider).where(Rider.is_sim).limit(1))
+    await orders.transition(db, oid, OrderStatus.accepted, SYSTEM, rider=sim_rider)
+    await db.commit()
+    seen = (await b.get(f"/groups/{code}")).json()
+    assert seen["status"] == "checked_out" and seen["order_id"] is None
+    member_order = seen["order"]
+    assert member_order["rider"]["name"] and member_order["status"] == "accepted"
+    assert not keys_in(member_order) & SECRET_KEYS, keys_in(member_order) & SECRET_KEYS
+    assert "98450" not in json.dumps(seen)
+    assert (await client.get(f"/groups/{code}")).json()["order_id"] == str(oid)
+    # the member's stream: replayed frames and a fresh snapshot, nothing secret in any of them
+    replay = [
+        f
+        async for f in _take(
+            st.stream(
+                factory,
+                st.Scope("member", oid),
+                st.Cursor(0, 0),
+                is_disconnected=_never,
+                sleep=_tick,
+            ),
+            8,
+        )
+    ]
+    snap = [
+        f
+        async for f in _take(
+            st.stream(factory, st.Scope("member", oid), None, is_disconnected=_never, sleep=_tick),
+            2,
+        )
+    ]
+    blob = "".join(replay + snap)
+    assert "event: rider_assigned" in blob and "event: snapshot" in blob
+    for secret in ("phone_masked", "98450", "total_paise", '"payment"'):
+        assert secret not in blob, secret
+    # a member can't cancel or stop the order
+    assert (await b.post(f"/orders/{oid}/cancel")).status_code in (401, 403, 404)
+    assert (await b.delete(f"/groups/{code}")).status_code == 403
+    assert (await db.get(Order, oid, populate_existing=True)).status == OrderStatus.accepted
+    await b.aclose()
+
+
+async def test_the_link_expires_24h_after_delivery(world, client, app):
+    db = world
+    view = await start(db, client)
+    code = view["code"]
+    b = await friend(app, code)
+    order_id = (await checkout(client, code)).json()["order"]["id"]
+    await db.execute(
+        text("update orders set status = 'delivered', delivered_at = :t where id = :o"),
+        {"t": clock.now(), "o": order_id},
+    )
+    await db.commit()
+    clock.advance(23 * 3600)
+    assert (await b.get(f"/groups/{code}")).json()["status"] == "checked_out"
+    clock.advance(3601)
+    gone = (await b.get(f"/groups/{code}")).json()
+    assert gone["status"] == "expired" and gone["order"] is None
+    assert (await b.get(f"/groups/{code}/events")).status_code == 410
+    await b.aclose()
+
+
+async def test_the_open_cart_stream_hands_over_to_the_order(world, client, factory):
+    view = await start(world, client)
+    code = view["code"]
+    g = await groups.by_code(world, code)
+    gen = groups.stream(factory, g.id, None, None, is_disconnected=_never, sleep=_tick)
+    frames = [f async for f in _take(gen, 2)]
+    assert '"status":"open"' in frames[-1]
+    assert (await checkout(client, code)).status_code == 201
+    rest = [f async for f in gen]  # ends by itself once checked out
+    assert '"status":"checked_out"' in rest[-1] and '"order":{' in rest[-1]

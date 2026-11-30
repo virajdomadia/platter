@@ -11,28 +11,12 @@ import { api, ApiError, errorMessage, type Address, type OrderStart, type Paymen
 import { drop, saveCart, useCart } from "@/lib/cart";
 import { etaLabel, inr, km } from "@/lib/format";
 import { haversine } from "@/lib/geo";
+import { payOnline } from "@/lib/razorpay";
 import { usePin } from "@/lib/pin";
 import { useMe } from "@/lib/session";
 import { toast } from "@/lib/toast";
 
 type Where = { key: string; label: string; line: string; lat: number; lng: number; editable?: boolean };
-
-declare global {
-  interface Window {
-    Razorpay?: new (opts: Record<string, unknown>) => { open: () => void; on: (e: string, cb: () => void) => void };
-  }
-}
-
-function loadRazorpay(): Promise<void> {
-  if (window.Razorpay) return Promise.resolve();
-  return new Promise((resolve, reject) => {
-    const s = document.createElement("script");
-    s.src = "https://checkout.razorpay.com/v1/checkout.js";
-    s.onload = () => resolve();
-    s.onerror = () => reject(new Error("Couldn't load Razorpay"));
-    document.body.appendChild(s);
-  });
-}
 
 export function CheckoutScreen() {
   const me = useMe();
@@ -122,49 +106,18 @@ export function CheckoutScreen() {
   const unavailableIds = problem?.code === "item_unavailable" ? ((problem.details.ids as string[]) ?? []) : [];
   const line = chosen.editable ? pinLine.trim() : chosen.line;
 
-  const payRazorpay = async (start: OrderStart) => {
-    if (!start.razorpay) return;
-    try {
-      await loadRazorpay();
-    } catch {
-      toast("Couldn't open Razorpay", "Check your connection, or switch to cash on delivery.");
-      return;
-    }
-    const rz = start.razorpay;
-    const modal = new window.Razorpay!({
-      key: rz.key_id,
-      amount: rz.amount_paise,
-      currency: "INR",
-      order_id: rz.order_id,
-      name: rz.name,
-      description: rz.description,
-      prefill: rz.prefill,
-      theme: { color: "#7B5CFF" },
-      handler: async (resp: { razorpay_payment_id: string; razorpay_signature: string }) => {
-        try {
-          await api(`/orders/${start.order.id}/verify`, { body: resp });
-          saveCart(null);
-          router.push(`/orders/${start.order.id}`);
-        } catch (err) {
-          if (err instanceof ApiError && err.code === "already_paid") {
-            // A second payment for an order already paid: the order stands, this one goes back.
-            toast("Already paid", errorMessage(err));
-            saveCart(null);
-            router.push(`/orders/${start.order.id}`);
-            return;
-          }
-          toast("Payment not confirmed", errorMessage(err));
-        }
+  const payRazorpay = (start: OrderStart) =>
+    payOnline(
+      start,
+      (id) => {
+        saveCart(null);
+        router.push(`/orders/${id}`);
       },
-      modal: {
-        ondismiss: () => {
-          setPending(start);
-          toast("Payment window closed", "Your order is saved for 15 minutes. Try again or pay cash.");
-        },
+      () => {
+        setPending(start);
+        toast("Payment window closed", "Your order is saved for 15 minutes. Try again or pay cash.");
       },
-    });
-    modal.open();
-  };
+    );
 
   const place = async () => {
     if (!body || !quote || line.length < 3) return;

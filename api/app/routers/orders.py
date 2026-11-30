@@ -62,6 +62,17 @@ def quote_out(q: orders.Quote) -> s.QuoteOut:
     )
 
 
+def same_price(q: orders.Quote, expected_total_paise: int | None) -> None:
+    if expected_total_paise is not None and expected_total_paise != q.total_paise:
+        # The road distance (OSRM vs the straight-line fallback) moved the fee since checkout.
+        raise ApiError(
+            409,
+            "price_changed",
+            "The delivery fee changed since you opened checkout. Check the new total.",
+            {"quote": quote_out(q).model_dump()},
+        )
+
+
 async def own_order(db: AsyncSession, order_id: uuid.UUID, user: User) -> Order:
     order = await db.get(Order, order_id, populate_existing=True)
     if order is None or order.user_id != user.id:
@@ -102,14 +113,7 @@ async def place(
             503, "payments_off", "Online payment is switched off — choose cash on delivery"
         )
     q = await _quote(db, body)
-    if body.expected_total_paise is not None and body.expected_total_paise != q.total_paise:
-        # The road distance (OSRM vs the straight-line fallback) moved the fee since checkout.
-        raise ApiError(
-            409,
-            "price_changed",
-            "The delivery fee changed since you opened checkout. Check the new total.",
-            {"quote": quote_out(q).model_dump()},
-        )
+    same_price(q, body.expected_total_paise)
     order = await orders.create(
         db,
         user.id,
@@ -121,13 +125,20 @@ async def place(
         note=body.note,
         actor=Actor("customer", user_id=user.id),
     )
-    start = None
-    if payment == PaymentKind.razorpay:
+    return await start(db, settings, order, q, user)
+
+
+async def start(
+    db: AsyncSession, settings: Settings, order: Order, q: orders.Quote, user: User
+) -> s.OrderStart:
+    """Commit the new order; paid online, it waits for Razorpay with this checkout's details."""
+    rz = None
+    if order.payment == PaymentKind.razorpay:
         rp_order = await razorpay.create_order(
             settings, amount_paise=order.total_paise, receipt=order.number
         )
         order.razorpay_order_id = rp_order
-        start = s.RazorpayStart(
+        rz = s.RazorpayStart(
             order_id=rp_order,
             key_id=settings.razorpay_key_id or "",
             amount_paise=order.total_paise,
@@ -136,7 +147,7 @@ async def place(
             prefill={"name": user.name, "email": user.email, "contact": user.phone or ""},
         )
     await db.commit()
-    return s.OrderStart(order=await views.order_out(db, order), razorpay=start)
+    return s.OrderStart(order=await views.order_out(db, order), razorpay=rz)
 
 
 @router.post("/{order_id}/verify", response_model=s.OrderOut)

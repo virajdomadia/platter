@@ -3,7 +3,7 @@ for the host's controls. Every route that takes a code counts against one per-IP
 
 import uuid
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -11,9 +11,13 @@ from app import schemas as s
 from app.core.config import Settings, current_settings
 from app.core.db import get_session, session_factory
 from app.core.errors import ApiError, not_found
-from app.models import Group, User
+from app.models import Group, Order, PaymentKind, User
+from app.models.geo import latlng
+from app.routers import orders as orders_router
 from app.routers import sse
-from app.services import auth, groups, limits
+from app.services import auth, groups, limits, orders, sim
+from app.services import stream as stream_service
+from app.services.events import Actor
 
 router = APIRouter(prefix="/groups", tags=["groups"])
 
@@ -104,7 +108,57 @@ async def read(
     # The browser's token from its first look, so the stream it opens next already carries the
     # cookie its join will use (it then becomes a member mid-stream).
     _token(request, response, settings)
+    if g.order_id is not None:  # the lazy simulation catches up, as on the order page
+        await sim.advance(db, order_ids=[g.order_id])
+        await db.commit()
     return await groups.view(db, g, who)
+
+
+@router.post("/{code}/quote", response_model=s.QuoteOut)
+async def quote(
+    g: Group = Depends(found),
+    who: groups.Viewer = Depends(viewer),
+    db: AsyncSession = Depends(get_session),
+) -> s.QuoteOut:
+    """The host's checkout total (nothing is held: checkout prices it again)."""
+    q = await groups.checkout_quote(db, g, who)
+    await db.rollback()  # let go of the group row
+    return orders_router.quote_out(q)
+
+
+@router.post("/{code}/checkout", response_model=s.OrderStart, status_code=201)
+async def checkout(
+    body: s.GroupCheckoutIn,
+    g: Group = Depends(found),
+    who: groups.Viewer = Depends(viewer),
+    user: User | None = Depends(auth.current_user),
+    db: AsyncSession = Depends(get_session),
+    settings: Settings = Depends(current_settings),
+) -> s.OrderStart:
+    """Host only (403); one order for the whole cart, however many times it is tapped."""
+    payment = PaymentKind(body.payment)
+    if payment == PaymentKind.razorpay and not settings.razorpay_enabled:
+        raise ApiError(
+            503, "payments_off", "Online payment is switched off: choose cash on delivery"
+        )
+    q = await groups.checkout_quote(db, g, who)
+    assert user is not None  # noqa: S101 - is_host needs the host's session
+    orders_router.same_price(q, body.expected_total_paise)
+    lat, lng = latlng(g.drop_loc)
+    order = await orders.create(
+        db,
+        user.id,
+        q,
+        lat=lat,
+        lng=lng,
+        address_line=g.address_line,
+        payment=payment,
+        note=body.note,
+        actor=Actor("customer", user_id=user.id),
+        group_id=g.id,
+    )
+    await groups.checked_out(db, g, order)
+    return await orders_router.start(db, settings, order, q, user)
 
 
 @router.post("/{code}/join", response_model=s.GroupView)
@@ -162,11 +216,19 @@ async def stop_sharing(
 @router.get("/{code}/events", response_class=StreamingResponse)
 async def events(
     request: Request,
+    since: str | None = Query(default=None),
     g: Group = Depends(found),
     user: User | None = Depends(auth.current_user),
     db: AsyncSession = Depends(get_session),
 ) -> StreamingResponse:
-    """The open cart's stream (the whole view whenever it changes)."""
+    """The open cart's stream (the whole view whenever it changes); after checkout, the order's
+    own stream as a member sees it (a `g…` Last-Event-ID isn't an order cursor, so it starts with
+    a snapshot)."""
+    if g.status == "checked_out":
+        order = await db.get(Order, g.order_id) if g.order_id else None
+        if order is None or groups.status_of(g, order) == "expired":
+            raise ApiError(410, "expired", "This order's tracking link has expired")
+        return await sse.respond(request, db, stream_service.Scope("member", order.id), since)
     await sse.limit_opens(request, db, "group")
     await db.close()
     body = groups.stream(

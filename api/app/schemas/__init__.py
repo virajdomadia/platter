@@ -208,6 +208,7 @@ class OrderItemOut(BaseModel):
     price_paise: int
     qty: int
     is_veg: bool
+    member_name: str | None = None  # v4: who added it to the group cart
 
 
 class Totals(BaseModel):
@@ -304,6 +305,7 @@ class OrderOut(BaseModel):
     rating: RatingOut | None = None  # the customer's own rating, once delivered (v2)
     refund: RefundOut | None = None  # money going back for a paid order that won't arrive (v2)
     stack: StackOut | None = None  # v3: riding with another order from the same kitchen
+    group: "OrderGroup | None" = None  # v4: ordered together on /o/{code}
 
 
 class RatingIn(BaseModel):
@@ -736,3 +738,56 @@ class GroupView(BaseModel):
     items: list[GroupLine]
     subtotal_paise: int
     expires_at: dt.datetime | None
+    order: "MemberOrderOut | None" = None  # after checkout: the shared tracking view
+    order_id: str | None = None  # the host only: their full order page
+
+
+class OrderGroup(BaseModel):
+    code: str
+    members: list[str]
+
+
+class MemberRider(BaseModel):
+    id: str
+    name: str
+    vehicle: str
+
+
+class MemberDrop(BaseModel):
+    lat: float
+    lng: float
+
+
+class MemberOrderOut(BaseModel):
+    """The order as a group member sees it on `/o/{code}`: status, rider, map, ETA and the items
+    (each with who added it). Never the payment, totals, note, address text or anyone's phone:
+    built from `OrderOut` by dropping every field not declared here."""
+
+    id: str
+    number: str
+    status: OrderStatusT
+    restaurant: OrderRestaurant
+    drop: MemberDrop
+    items: list[OrderItemOut]
+    reject_reason: str | None
+    rider: MemberRider | None
+    rider_position: RiderFix | None
+    legs: list[RouteOut]
+    trail: list[list[float]]
+    eta: EtaOut | None
+    events: list[StatusEventOut]
+    timestamps: dict[str, dt.datetime]
+    created_at: dt.datetime
+    seq: int
+    offer_attempts: int = 0
+    stack: StackOut | None = None
+
+
+class GroupCheckoutIn(BaseModel):
+    payment: Literal["cod", "razorpay"] = "cod"
+    note: str | None = Field(default=None, max_length=280)
+    expected_total_paise: int | None = Field(default=None, ge=0)
+
+
+OrderOut.model_rebuild()
+GroupView.model_rebuild()

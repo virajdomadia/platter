@@ -6,10 +6,13 @@
 // once with a name; it can change only its own lines, the host can remove anyone's.
 import Image from "next/image";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { DishRow } from "@/components/site/RestaurantScreen";
-import { api, ApiError, errorMessage, type GroupLine, type GroupView, type RestaurantOut } from "@/lib/api";
-import { clock, inr } from "@/lib/format";
+import { TrackingScreen } from "@/components/tracking/TrackingScreen";
+import { api, ApiError, errorMessage, type GroupLine, type GroupView, type OrderStart, type PaymentsConfig, type Quote, type RestaurantOut } from "@/lib/api";
+import { clock, etaLabel, inr, km } from "@/lib/format";
+import { payOnline } from "@/lib/razorpay";
 import { useEventStream } from "@/lib/stream";
 import { toast } from "@/lib/toast";
 
@@ -27,6 +30,7 @@ export function GroupScreen({ code, fresh = false }: { code: string; fresh?: boo
   const [view, setView] = useState<GroupView | null>(null);
   const [gone, setGone] = useState(false);
   const [menu, setMenu] = useState<RestaurantOut | null>(null);
+  const [paying, setPaying] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -81,6 +85,10 @@ export function GroupScreen({ code, fresh = false }: { code: string; fresh?: boo
     );
   }
   if (!view) return <main id="main" className="page narrow"><div className="skeleton" style={{ height: 420 }} /></main>;
+  if (view.status === "checked_out" && view.order) {
+    // the same link is now everyone's tracking page, following the order through the group
+    return <TrackingScreen initial={view.order} member={view.me?.name} streamUrl={`/api/groups/${code}/events`} hostOrderId={view.order_id} />;
+  }
 
   const open = view.status === "open";
   const mine = view.items.filter((i) => i.mine);
@@ -109,8 +117,8 @@ export function GroupScreen({ code, fresh = false }: { code: string; fresh?: boo
 
       {view.status === "expired" && (
         <div className="tile peach spring">
-          <h2 style={{ fontSize: 18 }}>This group cart expired</h2>
-          <p style={{ fontSize: 14 }}>A shared cart stays open for an hour after its last change (three hours at most). Ask {view.host_name} to start a new one.</p>
+          <h2 style={{ fontSize: 18 }}>This group link expired</h2>
+          <p style={{ fontSize: 14 }}>A shared cart stays open for an hour after its last change (three hours at most), and tracking ends a day after delivery. Ask {view.host_name} to start a new one.</p>
         </div>
       )}
 
@@ -147,7 +155,7 @@ export function GroupScreen({ code, fresh = false }: { code: string; fresh?: boo
 
       {open && count > 0 && (
         view.is_host ? (
-          <button className="cartbar" onClick={() => toast("Checkout", "Group checkout arrives in the next step.")}>
+          <button className="cartbar" onClick={() => setPaying(true)}>
             <span className="num">{count} {count === 1 ? "item" : "items"} · {inr(view.subtotal_paise)}</span>
             <span className="go">Checkout →</span>
           </button>
@@ -160,7 +168,121 @@ export function GroupScreen({ code, fresh = false }: { code: string; fresh?: boo
           </div>
         )
       )}
+      {paying && <CheckoutSheet code={code} view={view} onClose={() => setPaying(false)} onChanged={load} />}
     </main>
+  );
+}
+
+/** The host's checkout: the API's quote for everyone's lines, cash or Razorpay, one order. */
+function CheckoutSheet({ code, view, onClose, onChanged }: { code: string; view: GroupView; onClose: () => void; onChanged: () => void }) {
+  const router = useRouter();
+  const [quote, setQuote] = useState<Quote | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [config, setConfig] = useState<PaymentsConfig | null>(null);
+  const [payment, setPayment] = useState<"cod" | "razorpay">("cod");
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [pending, setPending] = useState<OrderStart | null>(null);
+  const struck = view.items.some((i) => !i.available);
+
+  useEffect(() => {
+    api<Quote>(`/groups/${code}/quote`, { method: "POST" }).then(setQuote, (err) => setProblem(errorMessage(err)));
+    api<PaymentsConfig>("/orders/config").then(setConfig, () => setConfig({ razorpay_key_id: null }));
+  }, [code, view.items.length, view.subtotal_paise]);
+  useEffect(() => {
+    const esc = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", esc);
+    return () => window.removeEventListener("keydown", esc);
+  }, [onClose]);
+
+  const pay = (start: OrderStart) =>
+    payOnline(start, (id) => router.push(`/orders/${id}`), () => {
+      setPending(start);
+      toast("Payment window closed", "The order is saved for 15 minutes. Pay now, or it lapses.");
+    });
+
+  const place = async () => {
+    if (!quote) return;
+    setBusy(true);
+    try {
+      const start = await api<OrderStart>(`/groups/${code}/checkout`, {
+        body: { payment, note: note.trim() || undefined, expected_total_paise: quote.total_paise },
+      });
+      if (payment === "cod") router.push(`/orders/${start.order.id}`);
+      else await pay(start);
+    } catch (err) {
+      if (err instanceof ApiError && err.code === "price_changed") {
+        setQuote(err.details.quote as Quote);
+        toast("The total changed", "Delivery is priced on the road distance. Check the new total, then place it again.");
+      } else {
+        toast("Couldn't place the order", errorMessage(err));
+        if (err instanceof ApiError && [404, 409, 410].includes(err.status)) {
+          onChanged();
+          onClose();
+        }
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <>
+      <div className="sheet-dim" onClick={onClose} />
+      <div className="sheet" role="dialog" aria-modal="true" aria-labelledby="gpay-h">
+        <div className="between" style={{ margin: "0 4px 10px" }}>
+          <h2 id="gpay-h" style={{ fontSize: 18 }}>Check out for {view.members.length} {view.members.length === 1 ? "person" : "people"}</h2>
+          <button className="chip white" onClick={onClose} aria-label="Close checkout">✕</button>
+        </div>
+        <div className="stack">
+          {pending ? (
+            <div className="tile sky">
+              <b>{pending.order.number} is waiting for payment</b>
+              <p style={{ fontSize: 13 }}>Everyone&apos;s dishes are in it. Finish paying within 15 minutes.</p>
+              <button className="btn small" style={{ marginTop: 8 }} onClick={() => pay(pending)}>Pay now</button>
+            </div>
+          ) : struck ? (
+            <div className="tile peach">
+              <b>Remove the sold-out dishes first</b>
+              <p style={{ fontSize: 13 }}>They&apos;re struck through in the cart.</p>
+            </div>
+          ) : (
+            <>
+              <section className="tile totals" aria-busy={!quote && !problem}>
+                {quote ? (
+                  <>
+                    <div><span>Items</span><span className="num">{inr(quote.subtotal_paise)}</span></div>
+                    <div><span>Delivery · {km(quote.distance_m)} {quote.method === "line" ? "(estimated)" : "by road"}</span><span className="num">{inr(quote.delivery_fee_paise)}</span></div>
+                    <div><span>Platform fee</span><span className="num">{inr(quote.platform_fee_paise)}</span></div>
+                    <div className="t"><span>Total</span><span className="num">{inr(quote.total_paise)}</span></div>
+                    <p className="muted" style={{ fontSize: 12, marginTop: 4 }}>Arrives in about {etaLabel(quote.eta_s, quote.method)}. Everyone follows it on this link.</p>
+                  </>
+                ) : problem ? (
+                  <p className="error-text">{problem}</p>
+                ) : (
+                  <div className="skeleton" style={{ height: 90 }} />
+                )}
+              </section>
+              <div className="grid2" role="radiogroup" aria-label="How to pay">
+                <button className={`tile mint pay ${payment === "cod" ? "on" : ""}`} role="radio" aria-checked={payment === "cod"} onClick={() => setPayment("cod")}>
+                  <span aria-hidden="true">💵</span>Cash<small>pay the rider</small>
+                </button>
+                <button className={`tile sky pay ${payment === "razorpay" ? "on" : ""}`} role="radio" aria-checked={payment === "razorpay"} disabled={!config?.razorpay_key_id} onClick={() => setPayment("razorpay")}>
+                  <span aria-hidden="true">💳</span>Razorpay<small>{config?.razorpay_key_id ? "test mode" : "off in this demo"}</small>
+                </button>
+              </div>
+              <label className="tile" style={{ display: "grid", gap: 6 }}>
+                <span className="label">Note to the kitchen</span>
+                <textarea className="input" maxLength={280} placeholder="Extra chutney, less spicy…" value={note} onChange={(e) => setNote(e.target.value)} />
+              </label>
+              <button className="btn" onClick={place} disabled={!quote || busy}>
+                {busy ? "Placing…" : quote ? `Place order · ${inr(quote.total_paise)}` : "Pricing…"}
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+    </>
   );
 }
 

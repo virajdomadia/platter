@@ -951,6 +951,45 @@
     "title": "EtaOut",
     "type": "object"
    },
+   "GroupCheckoutIn": {
+    "properties": {
+     "expected_total_paise": {
+      "anyOf": [
+       {
+        "minimum": 0.0,
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Expected Total Paise"
+     },
+     "note": {
+      "anyOf": [
+       {
+        "maxLength": 280,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Note"
+     },
+     "payment": {
+      "default": "cod",
+      "enum": [
+       "cod",
+       "razorpay"
+      ],
+      "title": "Payment",
+      "type": "string"
+     }
+    },
+    "title": "GroupCheckoutIn",
+    "type": "object"
+   },
    "GroupIn": {
     "properties": {
      "address_line": {
@@ -1194,6 +1233,27 @@
       },
       "title": "Members",
       "type": "array"
+     },
+     "order": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/MemberOrderOut"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "order_id": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Order Id"
      },
      "restaurant": {
       "$ref": "#/components/schemas/GroupRestaurant"
@@ -1616,6 +1676,206 @@
     "title": "MeRider",
     "type": "object"
    },
+   "MemberDrop": {
+    "properties": {
+     "lat": {
+      "title": "Lat",
+      "type": "number"
+     },
+     "lng": {
+      "title": "Lng",
+      "type": "number"
+     }
+    },
+    "required": [
+     "lat",
+     "lng"
+    ],
+    "title": "MemberDrop",
+    "type": "object"
+   },
+   "MemberOrderOut": {
+    "description": "The order as a group member sees it on `/o/{code}`: status, rider, map, ETA and the items\n(each with who added it). Never the payment, totals, note, address text or anyone's phone:\nbuilt from `OrderOut` by dropping every field not declared here.",
+    "properties": {
+     "created_at": {
+      "format": "date-time",
+      "title": "Created At",
+      "type": "string"
+     },
+     "drop": {
+      "$ref": "#/components/schemas/MemberDrop"
+     },
+     "eta": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/EtaOut"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "events": {
+      "items": {
+       "$ref": "#/components/schemas/StatusEventOut"
+      },
+      "title": "Events",
+      "type": "array"
+     },
+     "id": {
+      "title": "Id",
+      "type": "string"
+     },
+     "items": {
+      "items": {
+       "$ref": "#/components/schemas/OrderItemOut"
+      },
+      "title": "Items",
+      "type": "array"
+     },
+     "legs": {
+      "items": {
+       "$ref": "#/components/schemas/RouteOut"
+      },
+      "title": "Legs",
+      "type": "array"
+     },
+     "number": {
+      "title": "Number",
+      "type": "string"
+     },
+     "offer_attempts": {
+      "default": 0,
+      "title": "Offer Attempts",
+      "type": "integer"
+     },
+     "reject_reason": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Reject Reason"
+     },
+     "restaurant": {
+      "$ref": "#/components/schemas/OrderRestaurant"
+     },
+     "rider": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/MemberRider"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "rider_position": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/RiderFix"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "seq": {
+      "title": "Seq",
+      "type": "integer"
+     },
+     "stack": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/StackOut"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "status": {
+      "enum": [
+       "pending_payment",
+       "placed",
+       "accepted",
+       "preparing",
+       "ready",
+       "picked_up",
+       "delivered",
+       "rejected",
+       "cancelled",
+       "expired"
+      ],
+      "title": "Status",
+      "type": "string"
+     },
+     "timestamps": {
+      "additionalProperties": {
+       "format": "date-time",
+       "type": "string"
+      },
+      "title": "Timestamps",
+      "type": "object"
+     },
+     "trail": {
+      "items": {
+       "items": {
+        "type": "number"
+       },
+       "type": "array"
+      },
+      "title": "Trail",
+      "type": "array"
+     }
+    },
+    "required": [
+     "id",
+     "number",
+     "status",
+     "restaurant",
+     "drop",
+     "items",
+     "reject_reason",
+     "rider",
+     "rider_position",
+     "legs",
+     "trail",
+     "eta",
+     "events",
+     "timestamps",
+     "created_at",
+     "seq"
+    ],
+    "title": "MemberOrderOut",
+    "type": "object"
+   },
+   "MemberRider": {
+    "properties": {
+     "id": {
+      "title": "Id",
+      "type": "string"
+     },
+     "name": {
+      "title": "Name",
+      "type": "string"
+     },
+     "vehicle": {
+      "title": "Vehicle",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "name",
+     "vehicle"
+    ],
+    "title": "MemberRider",
+    "type": "object"
+   },
    "MenuItemOut": {
     "properties": {
      "description": {
@@ -1779,6 +2039,27 @@
     "title": "OrderCard",
     "type": "object"
    },
+   "OrderGroup": {
+    "properties": {
+     "code": {
+      "title": "Code",
+      "type": "string"
+     },
+     "members": {
+      "items": {
+       "type": "string"
+      },
+      "title": "Members",
+      "type": "array"
+     }
+    },
+    "required": [
+     "code",
+     "members"
+    ],
+    "title": "OrderGroup",
+    "type": "object"
+   },
    "OrderIn": {
     "properties": {
      "address": {
@@ -1852,6 +2133,17 @@
       "title": "Is Veg",
       "type": "boolean"
      },
+     "member_name": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Member Name"
+     },
      "name": {
       "title": "Name",
       "type": "string"
@@ -1900,6 +2192,16 @@
       },
       "title": "Events",
       "type": "array"
+     },
+     "group": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/OrderGroup"
+       },
+       {
+        "type": "null"
+       }
+      ]
      },
      "id": {
       "title": "Id",
@@ -4791,9 +5093,62 @@
     ]
    }
   },
+  "/groups/{code}/checkout": {
+   "post": {
+    "description": "Host only (403); one order for the whole cart, however many times it is tapped.",
+    "operationId": "checkout_groups__code__checkout_post",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "code",
+      "required": true,
+      "schema": {
+       "title": "Code",
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/GroupCheckoutIn"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "201": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/OrderStart"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Checkout",
+    "tags": [
+     "groups"
+    ]
+   }
+  },
   "/groups/{code}/events": {
    "get": {
-    "description": "The open cart's stream (the whole view whenever it changes).",
+    "description": "The open cart's stream (the whole view whenever it changes); after checkout, the order's\nown stream as a member sees it (a `g\u2026` Last-Event-ID isn't an order cursor, so it starts with\na snapshot).",
     "operationId": "events_groups__code__events_get",
     "parameters": [
      {
@@ -4803,6 +5158,22 @@
       "schema": {
        "title": "Code",
        "type": "string"
+      }
+     },
+     {
+      "in": "query",
+      "name": "since",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Since"
       }
      }
     ],
@@ -4980,6 +5351,49 @@
      }
     },
     "summary": "Join",
+    "tags": [
+     "groups"
+    ]
+   }
+  },
+  "/groups/{code}/quote": {
+   "post": {
+    "description": "The host's checkout total (nothing is held: checkout prices it again).",
+    "operationId": "quote_groups__code__quote_post",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "code",
+      "required": true,
+      "schema": {
+       "title": "Code",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/QuoteOut"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Quote",
     "tags": [
      "groups"
     ]
