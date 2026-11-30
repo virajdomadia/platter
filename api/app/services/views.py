@@ -10,6 +10,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import schemas as s
 from app.core import clock
 from app.models import (
+    Group,
+    GroupMember,
     LegKind,
     Offer,
     Order,
@@ -262,7 +264,13 @@ async def order_out(db: AsyncSession, order: Order) -> s.OrderOut:
         ),
         drop=s.Drop(line=order.address_line, lat=dlat, lng=dlng),
         items=[
-            s.OrderItemOut(name=i.name, price_paise=i.price_paise, qty=i.qty, is_veg=i.is_veg)
+            s.OrderItemOut(
+                name=i.name,
+                price_paise=i.price_paise,
+                qty=i.qty,
+                is_veg=i.is_veg,
+                member_name=i.member_name,
+            )
             for i in items
         ],
         totals=s.Totals(
@@ -308,7 +316,27 @@ async def order_out(db: AsyncSession, order: Order) -> s.OrderOut:
         stack=stack_of(order)
         if order.status in (S.accepted, S.preparing, S.ready, S.picked_up)
         else None,
+        group=await group_of(db, order),
     )
+
+
+async def group_of(db: AsyncSession, order: Order) -> s.OrderGroup | None:
+    if order.group_id is None:
+        return None
+    g = await db.get(Group, order.group_id)
+    if g is None:
+        return None
+    names = await db.execute(
+        select(GroupMember.name)
+        .where(GroupMember.group_id == g.id)
+        .order_by(GroupMember.created_at)
+    )
+    return s.OrderGroup(code=g.code, members=list(names.scalars()))
+
+
+async def member_order_out(db: AsyncSession, order: Order) -> s.MemberOrderOut:
+    """v4: what a group member may see; every field `MemberOrderOut` doesn't declare is dropped."""
+    return s.MemberOrderOut.model_validate((await order_out(db, order)).model_dump())
 
 
 async def refund_of(db: AsyncSession, order_id: uuid.UUID) -> s.RefundOut | None:

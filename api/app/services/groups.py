@@ -354,6 +354,44 @@ async def menu_changed(db: AsyncSession, restaurant_id: uuid.UUID, kind: str) ->
         event(db, gid, kind, {})
 
 
+async def checkout_quote(db: AsyncSession, g: Group, viewer: Viewer) -> orders.Quote:
+    """The host's order, priced on the server like any other (one line per member and dish).
+    Takes the group row `for update`: a write still in flight finishes first and is in the order;
+    one that comes after sees `checked_out` (409). Nothing is left behind in the cart. A struck
+    line is 409 `items_unavailable { ids }` until someone removes it. The caller commits through
+    `checked_out`, or rolls back."""
+    if not viewer.is_host:
+        raise ApiError(403, "host_only", "Only the host can check out")
+    locked = (
+        await db.execute(
+            select(Group)
+            .where(Group.id == g.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one()
+    if locked.revoked_at is not None or status_of(locked, None) != "open":
+        raise _closed(locked, None)
+    rows = await lines(db, locked)
+    if not rows:
+        raise ApiError(422, "empty_cart", "The group cart is empty")
+    bad = [str(gi.id) for gi, _, mi in rows if not mi.is_available]
+    if bad:
+        raise ApiError(409, "items_unavailable", "Remove the sold-out dishes first", {"ids": bad})
+    cap = MAX_QTY * MAX_MEMBERS  # each member's line is capped; the dish total may be more
+    lat, lng = _drop(locked)
+    q = await orders.quote(
+        db, locked.restaurant_id, [(mi.id, gi.qty) for gi, _, mi in rows], lat, lng, cap
+    )
+    q.lines = [orders.QuoteLine(mi, gi.qty, name) for gi, name, mi in rows]
+    return q
+
+
+async def checked_out(db: AsyncSession, g: Group, order: Order) -> None:
+    g.status, g.order_id = "checked_out", order.id
+    event(db, g.id, "checked_out", {"order_id": str(order.id)})
+
+
 def _drop(g: Group) -> tuple[float, float]:
     return latlng(g.drop_loc)
 
@@ -418,6 +456,10 @@ async def view(db: AsyncSession, g: Group, viewer: Viewer) -> s.GroupView:
         items=items,
         subtotal_paise=sum(i.price_paise * i.qty for i in items if i.available),
         expires_at=expires_at(g, order),
+        order=await views.member_order_out(db, order)
+        if order is not None and status == "checked_out"
+        else None,
+        order_id=str(order.id) if order is not None and viewer.is_host else None,
     )
 
 

@@ -31,6 +31,9 @@ export type AdminRider = Schemas["AdminRider"];
 export type PaymentsConfig = Schemas["PaymentsConfig"];
 export type GroupView = Schemas["GroupView"];
 export type GroupLine = Schemas["GroupLine"];
+export type MemberOrder = Schemas["MemberOrderOut"];
+/** The tracking page renders either: the customer's own order, or a group member's view of it. */
+export type TrackedOrder = OrderOut | MemberOrder;
 export type OrderStatus = OrderOut["status"];
 export type Role = Me["role"];
 

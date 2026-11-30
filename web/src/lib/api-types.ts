@@ -327,6 +327,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/groups/{code}/checkout": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Checkout
+         * @description Host only (403); one order for the whole cart, however many times it is tapped.
+         */
+        post: operations["checkout_groups__code__checkout_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/groups/{code}/events": {
         parameters: {
             query?: never;
@@ -336,7 +356,9 @@ export interface paths {
         };
         /**
          * Events
-         * @description The open cart's stream (the whole view whenever it changes).
+         * @description The open cart's stream (the whole view whenever it changes); after checkout, the order's
+         *     own stream as a member sees it (a `g…` Last-Event-ID isn't an order cursor, so it starts with
+         *     a snapshot).
          */
         get: operations["events_groups__code__events_get"];
         put?: never;
@@ -398,6 +420,26 @@ export interface paths {
         put?: never;
         /** Join */
         post: operations["join_groups__code__join_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/groups/{code}/quote": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Quote
+         * @description The host's checkout total (nothing is held: checkout prices it again).
+         */
+        post: operations["quote_groups__code__quote_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1401,6 +1443,19 @@ export interface components {
              */
             phase: "cooking" | "to_restaurant" | "to_customer";
         };
+        /** GroupCheckoutIn */
+        GroupCheckoutIn: {
+            /** Expected Total Paise */
+            expected_total_paise?: number | null;
+            /** Note */
+            note?: string | null;
+            /**
+             * Payment
+             * @default cod
+             * @enum {string}
+             */
+            payment: "cod" | "razorpay";
+        };
         /** GroupIn */
         GroupIn: {
             /** Address Line */
@@ -1482,6 +1537,9 @@ export interface components {
             me: components["schemas"]["GroupMe"] | null;
             /** Members */
             members: string[];
+            order?: components["schemas"]["MemberOrderOut"] | null;
+            /** Order Id */
+            order_id?: string | null;
             restaurant: components["schemas"]["GroupRestaurant"];
             /**
              * Status
@@ -1626,6 +1684,71 @@ export interface components {
             /** Status */
             status: string;
         };
+        /** MemberDrop */
+        MemberDrop: {
+            /** Lat */
+            lat: number;
+            /** Lng */
+            lng: number;
+        };
+        /**
+         * MemberOrderOut
+         * @description The order as a group member sees it on `/o/{code}`: status, rider, map, ETA and the items
+         *     (each with who added it). Never the payment, totals, note, address text or anyone's phone:
+         *     built from `OrderOut` by dropping every field not declared here.
+         */
+        MemberOrderOut: {
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            drop: components["schemas"]["MemberDrop"];
+            eta: components["schemas"]["EtaOut"] | null;
+            /** Events */
+            events: components["schemas"]["StatusEventOut"][];
+            /** Id */
+            id: string;
+            /** Items */
+            items: components["schemas"]["OrderItemOut"][];
+            /** Legs */
+            legs: components["schemas"]["RouteOut"][];
+            /** Number */
+            number: string;
+            /**
+             * Offer Attempts
+             * @default 0
+             */
+            offer_attempts: number;
+            /** Reject Reason */
+            reject_reason: string | null;
+            restaurant: components["schemas"]["OrderRestaurant"];
+            rider: components["schemas"]["MemberRider"] | null;
+            rider_position: components["schemas"]["RiderFix"] | null;
+            /** Seq */
+            seq: number;
+            stack?: components["schemas"]["StackOut"] | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "pending_payment" | "placed" | "accepted" | "preparing" | "ready" | "picked_up" | "delivered" | "rejected" | "cancelled" | "expired";
+            /** Timestamps */
+            timestamps: {
+                [key: string]: string;
+            };
+            /** Trail */
+            trail: number[][];
+        };
+        /** MemberRider */
+        MemberRider: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Vehicle */
+            vehicle: string;
+        };
         /** MenuItemOut */
         MenuItemOut: {
             /** Description */
@@ -1680,6 +1803,13 @@ export interface components {
             /** Total Paise */
             total_paise: number;
         };
+        /** OrderGroup */
+        OrderGroup: {
+            /** Code */
+            code: string;
+            /** Members */
+            members: string[];
+        };
         /** OrderIn */
         OrderIn: {
             address: components["schemas"]["Point"];
@@ -1704,6 +1834,8 @@ export interface components {
         OrderItemOut: {
             /** Is Veg */
             is_veg: boolean;
+            /** Member Name */
+            member_name?: string | null;
             /** Name */
             name: string;
             /** Price Paise */
@@ -1722,6 +1854,7 @@ export interface components {
             eta: components["schemas"]["EtaOut"] | null;
             /** Events */
             events: components["schemas"]["StatusEventOut"][];
+            group?: components["schemas"]["OrderGroup"] | null;
             /** Id */
             id: string;
             /** Items */
@@ -3007,9 +3140,46 @@ export interface operations {
             };
         };
     };
-    events_groups__code__events_get: {
+    checkout_groups__code__checkout_post: {
         parameters: {
             query?: never;
+            header?: never;
+            path: {
+                code: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GroupCheckoutIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrderStart"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    events_groups__code__events_get: {
+        parameters: {
+            query?: {
+                since?: string | null;
+            };
             header?: never;
             path: {
                 code: string;
@@ -3125,6 +3295,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["GroupView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    quote_groups__code__quote_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                code: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QuoteOut"];
                 };
             };
             /** @description Validation Error */

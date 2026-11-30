@@ -6,7 +6,7 @@
 "use client";
 
 import { useEffect, useReducer, useRef, useState } from "react";
-import type { EtaOut, OrderOut, RiderFix, RouteOut, StatusEvent } from "./api";
+import type { EtaOut, RiderFix, RouteOut, StatusEvent, TrackedOrder } from "./api";
 
 export const EVENTS = [
   "snapshot",
@@ -88,7 +88,7 @@ export function useEventStream(
 // --- the tracking page -------------------------------------------------------------------------
 
 export type Live = {
-  order: OrderOut;
+  order: TrackedOrder;
   fix: RiderFix | null;
   fixAt: number; // client time the last rider fix arrived (for "signal weak")
   eta: EtaOut | null;
@@ -96,9 +96,9 @@ export type Live = {
 };
 
 type Action =
-  | { type: "snapshot"; order: OrderOut }
+  | { type: "snapshot"; order: TrackedOrder }
   | { type: "status"; data: StatusEvent }
-  | { type: "rider_assigned"; data: { rider: OrderOut["rider"] } }
+  | { type: "rider_assigned"; data: { rider: TrackedOrder["rider"] } }
   | { type: "route"; data: RouteOut }
   | { type: "rider"; data: RiderFix }
   | { type: "eta"; data: EtaOut }
@@ -120,7 +120,7 @@ export function liveReducer(state: Live, action: Action): Live {
     case "status": {
       const d = action.data;
       if (state.order.events.some((e) => e.status === d.status)) return state;
-      const order: OrderOut = {
+      const order: TrackedOrder = {
         ...state.order,
         status: d.status,
         reject_reason: d.reason ?? state.order.reject_reason,
@@ -136,7 +136,7 @@ export function liveReducer(state: Live, action: Action): Live {
       };
     }
     case "rider_assigned":
-      return { ...state, order: { ...state.order, rider: action.data.rider }, justChanged: "rider" };
+      return { ...state, order: { ...state.order, rider: action.data.rider } as TrackedOrder, justChanged: "rider" };
     case "route": {
       const leg = action.data;
       const legs = [...state.order.legs.filter((l) => l.kind !== leg.kind), leg];
@@ -159,16 +159,17 @@ export function liveReducer(state: Live, action: Action): Live {
   }
 }
 
-export function useOrderStream(initial: OrderOut) {
+/** `url`: a group member follows the order through its group link (v4). */
+export function useOrderStream(initial: TrackedOrder, url = `/api/orders/${initial.id}/events`) {
   const [live, dispatch] = useReducer(liveReducer, initial, (order) =>
     liveReducer({ order, fix: null, fixAt: 0, eta: null, justChanged: null }, { type: "snapshot", order }),
   );
   const done = !ACTIVE.has(live.order.status);
-  const stream = useEventStream(done ? null : `/api/orders/${initial.id}/events`, (name, data) => {
-    if (name === "snapshot") dispatch({ type: "snapshot", order: data as OrderOut });
+  const stream = useEventStream(done ? null : url, (name, data) => {
+    if (name === "snapshot") dispatch({ type: "snapshot", order: data as TrackedOrder });
     else if (name === "status") dispatch({ type: "status", data: data as StatusEvent });
     else if (name === "rider_assigned" || name === "rider_reassigned")
-      dispatch({ type: "rider_assigned", data: data as { rider: OrderOut["rider"] } });
+      dispatch({ type: "rider_assigned", data: data as { rider: TrackedOrder["rider"] } });
     else if (name === "route") dispatch({ type: "route", data: data as RouteOut });
     else if (name === "rider") dispatch({ type: "rider", data: data as RiderFix });
     else if (name === "eta") dispatch({ type: "eta", data: data as EtaOut });

@@ -11,8 +11,9 @@ import { useEffect, useMemo, useState } from "react";
 import { Map, type MapMarker, type MapRoute } from "@/components/map/Map";
 import { PushOptIn } from "@/components/ui/PushOptIn";
 import { ReorderButton } from "@/components/site/ReorderButton";
+import { GroupMembers } from "./GroupMembers";
 import { RatingCard } from "./RatingCard";
-import { api, errorMessage, type OrderOut } from "@/lib/api";
+import { api, errorMessage, type OrderOut, type TrackedOrder } from "@/lib/api";
 import { bandLabel, clock, etaLabel, inr, km, minutes, STATUS_LABEL } from "@/lib/format";
 import { cumulative, decode, project, type LatLng } from "@/lib/geo";
 import { useOrderStream } from "@/lib/stream";
@@ -36,10 +37,24 @@ function askedLabel(asked: number): string {
   return `offered to ${asked} riders nearby, waiting for a yes`;
 }
 
-export function TrackingScreen({ initial }: { initial: OrderOut }) {
-  const { live, stream } = useOrderStream(initial);
+/** `member` (v4): this phone's name on a group link. The page then follows the order through the
+ * link (`streamUrl`) and shows no payment, contact details, cancel or rating; "yours" marks the
+ * dishes this phone added. */
+export function TrackingScreen({
+  initial,
+  member,
+  streamUrl,
+  hostOrderId,
+}: {
+  initial: TrackedOrder;
+  member?: string | null;
+  streamUrl?: string;
+  hostOrderId?: string | null;
+}) {
+  const { live, stream } = useOrderStream(initial, streamUrl);
   const [rated, setRated] = useState<OrderOut["rating"]>(null);
   const o = rated ? { ...live.order, rating: rated } : live.order;
+  const full = "payment" in o ? (o as OrderOut) : null; // null: a group member's view
   const [now, setNow] = useState(() => Date.now());
   const [cancelling, setCancelling] = useState(false);
   const [sure, setSure] = useState(false); // cancelling takes two taps: a paid order is refunded
@@ -140,18 +155,18 @@ export function TrackingScreen({ initial }: { initial: OrderOut }) {
         <div style={{ minWidth: 0 }}>
           <h1 style={{ fontSize: 18 }}>Order {o.number}</h1>
           <p className="muted" style={{ fontSize: 12 }}>
-            {o.restaurant.name} → {o.drop.line} · {o.payment === "cod" ? "Cash on delivery" : "Paid online"}
+            {full ? `${o.restaurant.name} → ${full.drop.line} · ${full.payment === "cod" ? "Cash on delivery" : "Paid online"}` : `${o.restaurant.name} · ordered together`}
           </p>
         </div>
         <div className="row" style={{ marginLeft: "auto", flexWrap: "wrap", justifyContent: "flex-end" }}>
           {!ended && !delivered && (stream.connected && !stream.stale ? <span className="chip mint live">Live</span> : <span className="chip peach">{stream.lastFrameAt ? "Reconnecting…" : "Connecting…"}</span>)}
-          {!ended && !delivered && (
+          {full && !ended && !delivered && (
             <PushOptIn compact>get a notification when it is accepted, on the way and delivered, even with this tab closed</PushOptIn>
           )}
-          {status === "placed" && (
+          {full && status === "placed" && (
             <>
               <button className={`btn small ${sure ? "coral" : "ghost"}`} onClick={sure ? cancel : () => setSure(true)} disabled={cancelling} aria-live="polite">
-                {cancelling ? "Cancelling…" : !sure ? "Cancel order" : o.payment === "cod" ? "Yes, cancel it" : `Cancel and refund ${inr(o.totals.total_paise)}`}
+                {cancelling ? "Cancelling…" : !sure ? "Cancel order" : full.payment === "cod" ? "Yes, cancel it" : `Cancel and refund ${inr(full.totals.total_paise)}`}
               </button>
               {sure && !cancelling && (
                 <button className="btn small ghost" onClick={() => setSure(false)}>
@@ -190,13 +205,13 @@ export function TrackingScreen({ initial }: { initial: OrderOut }) {
           <>
             <b style={{ fontSize: 26 }}>{STATUS_LABEL[status]}</b>
             <small>{o.reject_reason ?? (status === "expired" ? "Payment wasn't completed in 15 minutes." : "This order won't be made.")}</small>
-            {o.refund && (
+            {full?.refund && (
               <small role="status">
-                {o.refund.status === "processed"
-                  ? `${inr(o.refund.amount_paise)} refunded to your payment method (3 to 5 working days).`
-                  : o.refund.status === "failed"
-                    ? `Your refund of ${inr(o.refund.amount_paise)} hit a snag. We retry it on its own; check back here in a few minutes.`
-                    : `Refunding ${inr(o.refund.amount_paise)} to your payment method.`}
+                {full.refund.status === "processed"
+                  ? `${inr(full.refund.amount_paise)} refunded to your payment method (3 to 5 working days).`
+                  : full.refund.status === "failed"
+                    ? `Your refund of ${inr(full.refund.amount_paise)} hit a snag. We retry it on its own; check back here in a few minutes.`
+                    : `Refunding ${inr(full.refund.amount_paise)} to your payment method.`}
               </small>
             )}
           </>
@@ -224,7 +239,7 @@ export function TrackingScreen({ initial }: { initial: OrderOut }) {
           </>
         ) : (
           <>
-            <b className="num">{etaLabel(o.totals.distance_m / 6.1 + 15 * 60)}</b>
+            <b className="num">{etaLabel((full?.totals.distance_m ?? 3000) / 6.1 + 15 * 60)}</b>
             <small>estimate</small>
           </>
         )}
@@ -238,9 +253,11 @@ export function TrackingScreen({ initial }: { initial: OrderOut }) {
               <b>{o.rider.name}</b>
               <small>{o.rider.vehicle}</small>
             </div>
-            <button className="chip white" style={{ marginLeft: "auto" }} onClick={() => toast(`Call ${o.rider!.name.split(" ")[0]}`, `Numbers are masked (${o.rider!.phone_masked}). Calls are simulated in this demo.`, "ok")}>
-              ☎ Call
-            </button>
+            {full?.rider && (
+              <button className="chip white" style={{ marginLeft: "auto" }} onClick={() => toast(`Call ${full.rider!.name.split(" ")[0]}`, `Numbers are masked (${full.rider!.phone_masked}). Calls are simulated in this demo.`, "ok")}>
+                ☎ Call
+              </button>
+            )}
           </>
         ) : findingRider ? (
           <>
@@ -285,18 +302,33 @@ export function TrackingScreen({ initial }: { initial: OrderOut }) {
             <Link href={`/r/${o.restaurant.slug}`}>{o.restaurant.name}</Link>
           </h2>
         </div>
-        {o.items.map((i) => (
-          <div key={i.name}>
-            <span><span className={`veg ${i.is_veg ? "" : "non"}`} aria-hidden="true" /> {i.qty} × {i.name}</span>
-            <span className="num">{inr(i.qty * i.price_paise)}</span>
-          </div>
-        ))}
-        <div><span>Delivery · {km(o.totals.distance_m)}</span><span className="num">{inr(o.totals.delivery_fee_paise)}</span></div>
-        <div><span>Platform fee</span><span className="num">{inr(o.totals.platform_fee_paise)}</span></div>
-        <div className="t"><span>{o.payment === "cod" ? "Cash on delivery" : "Paid"}</span><span className="num">{inr(o.totals.total_paise)}</span></div>
-        {o.note && <p className="chip lemon" style={{ marginTop: 8, whiteSpace: "normal" }}>“{o.note}”</p>}
-        {delivered && <RatingCard order={o} onRated={(next) => setRated(next.rating ?? null)} />}
-        {(delivered || ended) && (
+        {o.items.map((i, n) => {
+          const yours = !!member && i.member_name === member;
+          return (
+            <div key={n} className={yours ? "yours" : undefined}>
+              <span>
+                <span className={`veg ${i.is_veg ? "" : "non"}`} aria-hidden="true" /> {i.qty} × {i.name}
+                {i.member_name && (yours ? <span className="chip lav" style={{ marginLeft: 6 }}>yours</span> : <small className="muted"> · {i.member_name}</small>)}
+              </span>
+              <span className="num">{inr(i.qty * i.price_paise)}</span>
+            </div>
+          );
+        })}
+        {full ? (
+          <>
+            <div><span>Delivery · {km(full.totals.distance_m)}</span><span className="num">{inr(full.totals.delivery_fee_paise)}</span></div>
+            <div><span>Platform fee</span><span className="num">{inr(full.totals.platform_fee_paise)}</span></div>
+            <div className="t"><span>{full.payment === "cod" ? "Cash on delivery" : "Paid"}</span><span className="num">{inr(full.totals.total_paise)}</span></div>
+            {full.note && <p className="chip lemon" style={{ marginTop: 8, whiteSpace: "normal" }}>“{full.note}”</p>}
+            {full.group && <GroupMembers group={full.group} />}
+            {delivered && <RatingCard order={full} onRated={(next) => setRated(next.rating ?? null)} />}
+          </>
+        ) : (
+          <p className="muted" style={{ fontSize: 12, marginTop: 6 }}>
+            Ordered together. {hostOrderId ? <Link href={`/orders/${hostOrderId}`}>Open your full order (payment, cancel)</Link> : "The host has the bill."}
+          </p>
+        )}
+        {full && (delivered || ended) && (
           <div className="row" style={{ marginTop: 10 }}>
             <ReorderButton orderId={o.id} number={o.number} tone="" />
             <Link className="btn small ghost" href="/orders">All orders</Link>

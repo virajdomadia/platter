@@ -49,7 +49,9 @@ PING_EVERY_S = 15
 RESTAURANT_RIDERS_EVERY = 3  # ticks
 ADMIN_RIDERS_EVERY = 2  # ticks
 
-ScopeKind = Literal["order", "restaurant", "rider", "admin"]
+ScopeKind = Literal["order", "restaurant", "rider", "admin", "member"]
+# v4: "member" is one order seen from its group link: the customer's view minus payment and contact.
+CUSTOMER = ("order", "member")
 
 
 @dataclass
@@ -90,7 +92,7 @@ def event_frame(ev: OrderEvent, cursor: Cursor, scope: ScopeKind = "admin") -> s
     if ev.kind in OFFER_KINDS:
         p = ev.payload
         data = {"order_id": oid, "state": p.get("state"), "attempt": p.get("attempt")}
-        if scope != "order":  # the customer learns how many riders were asked, never who
+        if scope not in CUSTOMER:  # the customer learns how many riders were asked, never who
             data |= {k: p.get(k) for k in ("offer_id", "rider_id", "expires_at")}
         return frame("offer", data, cursor.id)
     if ev.kind in STATUS_KINDS:
@@ -106,6 +108,8 @@ def event_frame(ev: OrderEvent, cursor: Cursor, scope: ScopeKind = "admin") -> s
             "vehicle": p.get("vehicle"),
             "phone_masked": p.get("phone_masked"),
         }
+        if scope == "member":  # a group member never gets the rider's number
+            del rider["phone_masked"]
         data = {"order_id": oid, "rider": rider, "from_rider_id": p.get("from_rider_id")}
         return frame(ev.kind, data, cursor.id)
     if ev.kind == "stacked":  # v3: which drop of the run this order is, never the other's
@@ -114,7 +118,7 @@ def event_frame(ev: OrderEvent, cursor: Cursor, scope: ScopeKind = "admin") -> s
     if ev.kind == "route":
         p = ev.payload
         polyline = p.get("polyline") or ""
-        if scope == "order":  # a stack's second customer never sees the first one's door
+        if scope in CUSTOMER:  # a stack's second customer never sees the first one's door
             polyline = routing.own_part(polyline, p.get("stops"))
         data = {
             "order_id": oid,
@@ -131,7 +135,7 @@ def event_frame(ev: OrderEvent, cursor: Cursor, scope: ScopeKind = "admin") -> s
 
 
 def _scope_filter(q, scope: Scope):  # type: ignore[no-untyped-def]
-    if scope.kind == "order":
+    if scope.kind in CUSTOMER:
         return q.where(OrderEvent.order_id == scope.id)
     if scope.kind == "restaurant":
         mine = select(Order.id).where(Order.restaurant_id == scope.id, Order.is_demo.is_(True))
@@ -155,7 +159,7 @@ def _scope_filter(q, scope: Scope):  # type: ignore[no-untyped-def]
 
 
 async def _advance(db: AsyncSession, scope: Scope) -> None:
-    if scope.kind == "order":
+    if scope.kind in CUSTOMER:
         await sim.advance(db, order_ids=[scope.id])  # type: ignore[list-item]
     elif scope.kind == "restaurant":
         await db.execute(
@@ -285,11 +289,12 @@ async def stream(
     async with factory() as db:
         await _advance(db, scope)
         if cursor is None:
-            if scope.kind == "order":
+            if scope.kind in CUSTOMER:
                 order = await db.get(Order, scope.id)
                 if order is None:
                     return
-                snap = await views.order_out(db, order)
+                build = views.member_order_out if scope.kind == "member" else views.order_out
+                snap = await build(db, order)
                 cursor = Cursor(snap.seq, clock.ms(clock.now()))
                 if snap.eta:
                     last_eta[:] = [(snap.eta.eta_s, snap.eta.phase)]
@@ -301,8 +306,8 @@ async def stream(
     def wants(payload: str) -> bool:
         kind, _, ident = payload.partition(":")
         if kind == "e":
-            return scope.kind != "order" or ident == str(scope.id)
-        return scope.kind == "order" and ident == watch["rider"]
+            return scope.kind not in CUSTOMER or ident == str(scope.id)
+        return scope.kind in CUSTOMER and ident == watch["rider"]
 
     waiter = await listener.subscribe(wants) if listener is not None else None
     woke = False  # this pass was woken by a notification, not by the tick
@@ -335,7 +340,7 @@ async def stream(
                     out = event_frame(ev, cursor, scope.kind)
                     if out:
                         yield out
-                if scope.kind == "order":
+                if scope.kind in CUSTOMER:
                     for out in await _order_positions(
                         db,
                         scope.id,  # type: ignore[arg-type]
