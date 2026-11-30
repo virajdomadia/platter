@@ -20,6 +20,8 @@ export const EVENTS = [
   "eta",
   "offer",
   "stacked",
+  "group",
+  "revoked",
   "ping",
   "reconnect",
 ] as const;

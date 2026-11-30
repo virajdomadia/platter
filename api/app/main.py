@@ -14,6 +14,7 @@ from app.routers import (
     admin,
     auth,
     discovery,
+    groups,
     orders,
     push,
     restaurant,
@@ -55,7 +56,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return envelope(403, "forbidden", "Cross-site request refused")
         return await call_next(request)
 
-    for r in (system, auth, discovery, addresses, orders, restaurant, rider, admin, push):
+    for r in (system, auth, discovery, addresses, orders, groups, restaurant, rider, admin, push):
         app.include_router(r.router)
     return app
 

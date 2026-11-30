@@ -951,6 +951,282 @@
     "title": "EtaOut",
     "type": "object"
    },
+   "GroupIn": {
+    "properties": {
+     "address_line": {
+      "maxLength": 200,
+      "minLength": 3,
+      "title": "Address Line",
+      "type": "string"
+     },
+     "items": {
+      "items": {
+       "$ref": "#/components/schemas/CartLine"
+      },
+      "maxItems": 40,
+      "title": "Items",
+      "type": "array"
+     },
+     "lat": {
+      "maximum": 90.0,
+      "minimum": -90.0,
+      "title": "Lat",
+      "type": "number"
+     },
+     "lng": {
+      "maximum": 180.0,
+      "minimum": -180.0,
+      "title": "Lng",
+      "type": "number"
+     },
+     "restaurant_id": {
+      "title": "Restaurant Id",
+      "type": "string"
+     }
+    },
+    "required": [
+     "restaurant_id",
+     "address_line",
+     "lat",
+     "lng"
+    ],
+    "title": "GroupIn",
+    "type": "object"
+   },
+   "GroupItemIn": {
+    "properties": {
+     "menu_item_id": {
+      "title": "Menu Item Id",
+      "type": "string"
+     },
+     "qty_delta": {
+      "maximum": 20.0,
+      "minimum": -20.0,
+      "title": "Qty Delta",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "menu_item_id",
+     "qty_delta"
+    ],
+    "title": "GroupItemIn",
+    "type": "object"
+   },
+   "GroupLine": {
+    "properties": {
+     "available": {
+      "title": "Available",
+      "type": "boolean"
+     },
+     "id": {
+      "title": "Id",
+      "type": "string"
+     },
+     "is_veg": {
+      "title": "Is Veg",
+      "type": "boolean"
+     },
+     "member_id": {
+      "title": "Member Id",
+      "type": "string"
+     },
+     "member_name": {
+      "title": "Member Name",
+      "type": "string"
+     },
+     "menu_item_id": {
+      "title": "Menu Item Id",
+      "type": "string"
+     },
+     "mine": {
+      "title": "Mine",
+      "type": "boolean"
+     },
+     "name": {
+      "title": "Name",
+      "type": "string"
+     },
+     "photo": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Photo"
+     },
+     "price_paise": {
+      "title": "Price Paise",
+      "type": "integer"
+     },
+     "qty": {
+      "title": "Qty",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "id",
+     "member_id",
+     "member_name",
+     "menu_item_id",
+     "name",
+     "price_paise",
+     "qty",
+     "is_veg",
+     "photo",
+     "available",
+     "mine"
+    ],
+    "title": "GroupLine",
+    "type": "object"
+   },
+   "GroupMe": {
+    "properties": {
+     "id": {
+      "title": "Id",
+      "type": "string"
+     },
+     "name": {
+      "title": "Name",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "name"
+    ],
+    "title": "GroupMe",
+    "type": "object"
+   },
+   "GroupRestaurant": {
+    "properties": {
+     "area": {
+      "title": "Area",
+      "type": "string"
+     },
+     "cover": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/Photo"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "id": {
+      "title": "Id",
+      "type": "string"
+     },
+     "name": {
+      "title": "Name",
+      "type": "string"
+     },
+     "open": {
+      "title": "Open",
+      "type": "boolean"
+     },
+     "slug": {
+      "title": "Slug",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "slug",
+     "name",
+     "area",
+     "cover",
+     "open"
+    ],
+    "title": "GroupRestaurant",
+    "type": "object"
+   },
+   "GroupView": {
+    "properties": {
+     "code": {
+      "title": "Code",
+      "type": "string"
+     },
+     "expires_at": {
+      "anyOf": [
+       {
+        "format": "date-time",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Expires At"
+     },
+     "host_name": {
+      "title": "Host Name",
+      "type": "string"
+     },
+     "is_host": {
+      "title": "Is Host",
+      "type": "boolean"
+     },
+     "items": {
+      "items": {
+       "$ref": "#/components/schemas/GroupLine"
+      },
+      "title": "Items",
+      "type": "array"
+     },
+     "me": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/GroupMe"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "members": {
+      "items": {
+       "type": "string"
+      },
+      "title": "Members",
+      "type": "array"
+     },
+     "restaurant": {
+      "$ref": "#/components/schemas/GroupRestaurant"
+     },
+     "status": {
+      "enum": [
+       "open",
+       "checked_out",
+       "expired"
+      ],
+      "title": "Status",
+      "type": "string"
+     },
+     "subtotal_paise": {
+      "title": "Subtotal Paise",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "code",
+     "status",
+     "is_host",
+     "host_name",
+     "me",
+     "restaurant",
+     "members",
+     "items",
+     "subtotal_paise",
+     "expires_at"
+    ],
+    "title": "GroupView",
+    "type": "object"
+   },
    "HTTPValidationError": {
     "properties": {
      "detail": {
@@ -1174,6 +1450,21 @@
      "lng"
     ],
     "title": "JobPlace",
+    "type": "object"
+   },
+   "JoinIn": {
+    "properties": {
+     "name": {
+      "maxLength": 40,
+      "minLength": 1,
+      "title": "Name",
+      "type": "string"
+     }
+    },
+    "required": [
+     "name"
+    ],
+    "title": "JoinIn",
     "type": "object"
    },
    "LedgerLine": {
@@ -4381,6 +4672,283 @@
     "summary": "Geo Search",
     "tags": [
      "discovery"
+    ]
+   }
+  },
+  "/groups": {
+   "post": {
+    "operationId": "create_groups_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/GroupIn"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "201": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/GroupView"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Create",
+    "tags": [
+     "groups"
+    ]
+   }
+  },
+  "/groups/{code}": {
+   "get": {
+    "operationId": "read_groups__code__get",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "code",
+      "required": true,
+      "schema": {
+       "title": "Code",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/GroupView"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Read",
+    "tags": [
+     "groups"
+    ]
+   }
+  },
+  "/groups/{code}/events": {
+   "get": {
+    "description": "The open cart's stream (the whole view whenever it changes).",
+    "operationId": "events_groups__code__events_get",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "code",
+      "required": true,
+      "schema": {
+       "title": "Code",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Events",
+    "tags": [
+     "groups"
+    ]
+   }
+  },
+  "/groups/{code}/items": {
+   "post": {
+    "description": "Adds under the member from the cookie; 422 unavailable, 410 expired, 409 checked out.",
+    "operationId": "add_item_groups__code__items_post",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "code",
+      "required": true,
+      "schema": {
+       "title": "Code",
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/GroupItemIn"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/GroupView"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Add Item",
+    "tags": [
+     "groups"
+    ]
+   }
+  },
+  "/groups/{code}/items/{line_id}": {
+   "delete": {
+    "description": "Your own line, or anyone's for the host; else 403.",
+    "operationId": "remove_item_groups__code__items__line_id__delete",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "line_id",
+      "required": true,
+      "schema": {
+       "format": "uuid",
+       "title": "Line Id",
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "code",
+      "required": true,
+      "schema": {
+       "title": "Code",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/GroupView"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Remove Item",
+    "tags": [
+     "groups"
+    ]
+   }
+  },
+  "/groups/{code}/join": {
+   "post": {
+    "operationId": "join_groups__code__join_post",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "code",
+      "required": true,
+      "schema": {
+       "title": "Code",
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/JoinIn"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/GroupView"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Join",
+    "tags": [
+     "groups"
     ]
    }
   },

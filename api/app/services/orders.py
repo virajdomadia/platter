@@ -97,24 +97,8 @@ def is_open(restaurant: Restaurant, at: dt.datetime | None = None) -> bool:
     return restaurant.is_open and hours.is_open_at(restaurant.hours, at or clock.now())
 
 
-async def quote(
-    db: AsyncSession,
-    restaurant_id: uuid.UUID,
-    items: list[tuple[uuid.UUID, int]],
-    lat: float,
-    lng: float,
-) -> Quote:
-    restaurant = await db.get(Restaurant, restaurant_id)
-    if restaurant is None or restaurant.is_sandbox:  # the demo editor's copy takes no orders
-        raise ApiError(404, "not_found", "No such restaurant")
-    if not items:
-        raise ApiError(422, "empty_cart", "Your cart is empty")
-    wanted: dict[uuid.UUID, int] = {}
-    for item_id, qty in items:
-        wanted[item_id] = wanted.get(item_id, 0) + qty
-    # After merging, so repeating a line can't get past the cap.
-    if any(q < 1 for _, q in items) or any(q > MAX_QTY for q in wanted.values()):
-        raise ApiError(422, "validation", f"Quantities run from 1 to {MAX_QTY}")
+async def reachable(db: AsyncSession, restaurant: Restaurant, lat: float, lng: float) -> int:
+    """Open now and within the radius (422 otherwise); the straight-line distance."""
     if not is_open(restaurant):
         raise ApiError(
             422,
@@ -131,6 +115,29 @@ async def quote(
             f"{restaurant.name} can't reach this address ({straight / 1000:.1f} km away)",
             {"distance_m": straight},
         )
+    return straight
+
+
+async def quote(
+    db: AsyncSession,
+    restaurant_id: uuid.UUID,
+    items: list[tuple[uuid.UUID, int]],
+    lat: float,
+    lng: float,
+    max_qty: int = MAX_QTY,
+) -> Quote:
+    restaurant = await db.get(Restaurant, restaurant_id)
+    if restaurant is None or restaurant.is_sandbox:  # the demo editor's copy takes no orders
+        raise ApiError(404, "not_found", "No such restaurant")
+    if not items:
+        raise ApiError(422, "empty_cart", "Your cart is empty")
+    wanted: dict[uuid.UUID, int] = {}
+    for item_id, qty in items:
+        wanted[item_id] = wanted.get(item_id, 0) + qty
+    # After merging, so repeating a line can't get past the cap.
+    if any(q < 1 for _, q in items) or any(q > max_qty for q in wanted.values()):
+        raise ApiError(422, "validation", f"Quantities run from 1 to {max_qty}")
+    straight = await reachable(db, restaurant, lat, lng)
     found = {
         m.id: m
         for m in (

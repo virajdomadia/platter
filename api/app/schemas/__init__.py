@@ -673,3 +673,66 @@ class PayoutIn(BaseModel):
     account: str = Field(max_length=60)
     amount_paise: int = Field(gt=0, le=100_000_000)
     reference: Name60  # the bank / UPI reference the admin paid with
+
+
+# --- v4: Order together -------------------------------------------------------------------------
+
+Name40 = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=40)]
+
+
+class GroupIn(BaseModel):
+    restaurant_id: str
+    address_line: str = Field(min_length=3, max_length=200)
+    lat: float = Field(ge=-90, le=90)
+    lng: float = Field(ge=-180, le=180)
+    items: list[CartLine] = Field(default_factory=list, max_length=40)  # the host's cart so far
+
+
+class JoinIn(BaseModel):
+    name: Name40
+
+
+class GroupItemIn(BaseModel):
+    menu_item_id: str
+    qty_delta: int = Field(ge=-20, le=20)
+
+
+class GroupMe(BaseModel):
+    id: str
+    name: str
+
+
+class GroupRestaurant(BaseModel):
+    id: str
+    slug: str
+    name: str
+    area: str
+    cover: Photo | None
+    open: bool
+
+
+class GroupLine(BaseModel):
+    id: str
+    member_id: str
+    member_name: str
+    menu_item_id: str
+    name: str
+    price_paise: int
+    qty: int
+    is_veg: bool
+    photo: str | None
+    available: bool  # false = switched off since it was added: struck through, blocks checkout
+    mine: bool
+
+
+class GroupView(BaseModel):
+    code: str
+    status: Literal["open", "checked_out", "expired"]
+    is_host: bool  # only the host's session can check out, remove anyone's line or stop sharing
+    host_name: str
+    me: GroupMe | None  # null until this browser joins with a name
+    restaurant: GroupRestaurant
+    members: list[str]
+    items: list[GroupLine]
+    subtotal_paise: int
+    expires_at: dt.datetime | None

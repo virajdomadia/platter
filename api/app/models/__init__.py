@@ -253,6 +253,7 @@ class Order(Base):
     is_seed: Mapped[bool] = mapped_column(Boolean, default=False)  # the seeded history
     # v3: 1 or 2 while stacked with another order from the same kitchen on one rider (drop order).
     stack_seq: Mapped[int | None] = mapped_column(SmallInteger)
+    group_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))  # v4: Order together
     created_at: Mapped[dt.datetime] = _ts(False)
     placed_at: Mapped[dt.datetime | None] = _ts()
     accepted_at: Mapped[dt.datetime | None] = _ts()
@@ -276,6 +277,7 @@ class OrderItem(Base):
     price_paise: Mapped[int] = mapped_column(Integer)
     qty: Mapped[int] = mapped_column(Integer)
     is_veg: Mapped[bool] = mapped_column(Boolean)
+    member_name: Mapped[str | None] = mapped_column(Text)  # v4: who added it to the group cart
 
 
 class OrderEvent(Base):
@@ -423,3 +425,50 @@ class RateLimit(Base):
     key: Mapped[str] = mapped_column(Text, primary_key=True)
     window_start: Mapped[dt.datetime] = _ts(False)
     hits: Mapped[int] = mapped_column(Integer)
+
+
+class Group(Base):
+    """v4: a shared cart behind `/o/{code}` (0012); expiry is read, never stored."""
+
+    __tablename__ = "groups"
+    id: Mapped[uuid.UUID] = _uuid()
+    code: Mapped[str] = mapped_column(Text, unique=True)
+    host_user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    restaurant_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("restaurants.id", ondelete="CASCADE")
+    )
+    address_line: Mapped[str] = mapped_column(Text)
+    drop_loc: Mapped[Any] = mapped_column(POINT)
+    status: Mapped[str] = mapped_column(Text, default="open")  # open | checked_out
+    order_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("orders.id", ondelete="SET NULL"))
+    created_at: Mapped[dt.datetime] = _ts(False)
+    last_change_at: Mapped[dt.datetime] = _ts(False)
+    revoked_at: Mapped[dt.datetime | None] = _ts()
+
+
+class GroupMember(Base):
+    __tablename__ = "group_members"
+    id: Mapped[uuid.UUID] = _uuid()
+    group_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("groups.id", ondelete="CASCADE"))
+    name: Mapped[str] = mapped_column(Text)
+    token_hash: Mapped[str] = mapped_column(Text)  # sha256 of the browser's `pl_grp` cookie
+    created_at: Mapped[dt.datetime] = _ts(False)
+
+
+class GroupItem(Base):
+    __tablename__ = "group_items"
+    id: Mapped[uuid.UUID] = _uuid()
+    group_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("groups.id", ondelete="CASCADE"))
+    member_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("group_members.id", ondelete="CASCADE"))
+    menu_item_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("menu_items.id", ondelete="CASCADE"))
+    qty: Mapped[int] = mapped_column(Integer)
+    created_at: Mapped[dt.datetime] = _ts(False)
+
+
+class GroupEvent(Base):
+    __tablename__ = "group_events"
+    seq: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    group_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("groups.id", ondelete="CASCADE"))
+    kind: Mapped[str] = mapped_column(Text)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
+    at: Mapped[dt.datetime] = _ts(False)
