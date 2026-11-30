@@ -1,10 +1,12 @@
 """Order together (v4, 03 R4-1 / R4-2): one link, many phones, one order.
 
 A group is a shared cart behind `/o/{code}`; `code` is a capability (128 random bits), so the
-same 404 answers an unknown and a revoked link, and lookups are rate-limited per IP. A browser is
+same 404 answers an unknown and a revoked link, and misses are rate-limited per IP. A browser is
 a member through its `pl_grp` cookie (a random token, only its hash is stored), so edits are
-scoped to the member's own lines by id, never by display name. The host is the signed-in user who
-started it: only that session may remove anyone's line, stop sharing or check out.
+scoped to the member's own lines by id, never by display name. The host is the browser that
+started it, signed in as the user who did: the host's member row shares the group's id, so a
+second browser on the same account (every demo visitor is the one demo customer) is not the host.
+Only the host may remove anyone's line, stop sharing or check out.
 
 Every write first runs one conditional `update groups … where status = 'open' and <not expired>`:
 that row lock serialises the group's writes against each other and against checkout (which takes
@@ -35,6 +37,7 @@ from app import schemas as s
 from app.core import clock
 from app.core.db import SessionFactory
 from app.core.errors import ApiError, not_found
+from app.core.notify import Listener
 from app.models import (
     Group,
     GroupEvent,
@@ -53,10 +56,11 @@ COOKIE_TTL = dt.timedelta(days=2)
 IDLE = dt.timedelta(hours=1)
 MAX_AGE = dt.timedelta(hours=3)
 AFTER_CLOSE = dt.timedelta(hours=24)  # a checked-out link tracks the order until a day after
-LOOKUPS_PER_MIN = 120  # per IP, every route that takes a code
+LOOKUPS_PER_MIN = 120  # per IP, unknown or revoked codes (guessing); and per browser, valid ones
 MAX_MEMBERS = 20
 MAX_QTY = orders.MAX_QTY  # per member and dish
 TICK_S = 1.0
+SAFETY_POLL_S = 10.0  # a full re-read even without a change: expiry and opening hours are clocks
 PING_EVERY_S = 15
 
 
@@ -123,7 +127,7 @@ async def viewer_of(
             )
         ).scalar_one_or_none()
     user_id = user.id if isinstance(user, User) else user
-    return Viewer(member_id=member, is_host=user_id is not None and user_id == g.host_user_id)
+    return Viewer(member_id=member, is_host=member == g.id and user_id == g.host_user_id)
 
 
 def _closed(g: Group, order: Order | None) -> ApiError:
@@ -158,8 +162,10 @@ async def touch_open(db: AsyncSession, g: Group) -> None:
         raise _closed(g, order)
 
 
-def event(db: AsyncSession, group_id: uuid.UUID, kind: str, payload: dict[str, Any]) -> None:
+async def event(db: AsyncSession, group_id: uuid.UUID, kind: str, payload: dict[str, Any]) -> None:
+    """Logged, and the cart's streams are woken at commit (the order streams' channel)."""
     db.add(GroupEvent(group_id=group_id, kind=kind, payload=payload, at=clock.now()))
+    await db.execute(text("select pg_notify('platter', :p)"), {"p": f"g:{group_id}"})
 
 
 async def _dish(db: AsyncSession, g: Group, menu_item_id: uuid.UUID) -> MenuItem:
@@ -199,7 +205,7 @@ async def create(
         last_change_at=now,
     )
     host = GroupMember(
-        id=uuid.uuid4(),
+        id=g.id,  # the host's browser (see the module doc)
         group_id=g.id,
         name=views.first_name(user.name)[:40],
         token_hash=token_hash(token),
@@ -222,7 +228,7 @@ async def create(
                 created_at=now,
             )
         )
-        event(db, g.id, "item_added", {"member": host.name, "item": dish.name, "qty": qty})
+        await event(db, g.id, "item_added", {"member": host.name, "item": dish.name, "qty": qty})
     return g
 
 
@@ -263,7 +269,7 @@ async def join(db: AsyncSession, g: Group, token: str, name: str) -> uuid.UUID:
         created_at=clock.now(),
     )
     db.add(member)
-    event(db, g.id, "joined", {"member": member.name})
+    await event(db, g.id, "joined", {"member": member.name})
     return member.id
 
 
@@ -314,7 +320,8 @@ async def add(
         if qty <= 0:
             await db.execute(text("delete from group_items where id = :id"), {"id": row.id})
             kind = "item_removed"
-    event(db, g.id, kind, {"member_id": str(viewer.member_id), "item": name, "qty": max(qty, 0)})
+    payload = {"member_id": str(viewer.member_id), "item": name, "qty": max(qty, 0)}
+    await event(db, g.id, kind, payload)
 
 
 async def remove(db: AsyncSession, g: Group, viewer: Viewer, line_id: uuid.UUID) -> None:
@@ -326,42 +333,51 @@ async def remove(db: AsyncSession, g: Group, viewer: Viewer, line_id: uuid.UUID)
     if line.member_id != viewer.member_id and not viewer.is_host:
         raise ApiError(403, "not_yours", "Only the person who added it (or the host) can remove it")
     await db.delete(line)
-    event(db, g.id, "item_removed", {"line_id": str(line_id)})
+    await event(db, g.id, "item_removed", {"line_id": str(line_id)})
 
 
 async def revoke(db: AsyncSession, g: Group, viewer: Viewer) -> None:
     """Stop sharing: the host only; afterwards the link is the same 404 as an unknown one."""
     if not viewer.is_host:
         raise ApiError(403, "host_only", "Only the host can stop sharing this link")
+    await touch_open(db, g)  # after checkout the link is every member's tracking: keep it
     g.revoked_at = clock.now()
-    event(db, g.id, "revoked", {})
+    await event(db, g.id, "revoked", {})
 
 
 async def menu_changed(db: AsyncSession, restaurant_id: uuid.UUID, kind: str) -> None:
     """The kitchen switched a dish off, closed, or edited its menu: logged on every open group of
-    that restaurant. Phones see it on their next tick (the view reads availability live), and
-    checkout refuses a struck line."""
+    that restaurant (not on expired ones). Phones see it on their next tick (the view reads
+    availability live), and checkout refuses a struck line."""
+    now = clock.now()
     ids = (
         await db.execute(
             select(Group.id).where(
                 Group.restaurant_id == restaurant_id,
                 Group.status == "open",
                 Group.revoked_at.is_(None),
+                Group.last_change_at > now - IDLE,
+                Group.created_at > now - MAX_AGE,
             )
         )
     ).scalars()
-    for gid in ids:
-        event(db, gid, kind, {})
+    for gid in list(ids):
+        await event(db, gid, kind, {})
 
 
-async def checkout_quote(db: AsyncSession, g: Group, viewer: Viewer) -> orders.Quote:
+async def checkout_quote(
+    db: AsyncSession, g: Group, viewer: Viewer, *, lock: bool = True
+) -> orders.Quote:
     """The host's order, priced on the server like any other (one line per member and dish).
-    Takes the group row `for update`: a write still in flight finishes first and is in the order;
-    one that comes after sees `checked_out` (409). Nothing is left behind in the cart. A struck
-    line is 409 `items_unavailable { ids }` until someone removes it. The caller commits through
-    `checked_out`, or rolls back."""
+    Priced first (OSRM), then, with `lock`, takes the group row `for update`: a write still in
+    flight finishes first and is in the order; one that comes after sees `checked_out` (409).
+    Nothing is left behind in the cart. A struck line is 409 `items_unavailable { ids }` until
+    someone removes it. The caller commits through `checked_out`, or rolls back."""
     if not viewer.is_host:
         raise ApiError(403, "host_only", "Only the host can check out")
+    q, shape = await _priced(db, g)
+    if not lock:
+        return q
     locked = (
         await db.execute(
             select(Group)
@@ -372,24 +388,37 @@ async def checkout_quote(db: AsyncSession, g: Group, viewer: Viewer) -> orders.Q
     ).scalar_one()
     if locked.revoked_at is not None or status_of(locked, None) != "open":
         raise _closed(locked, None)
-    rows = await lines(db, locked)
+    if _shape(await lines(db, locked)) != shape:
+        q, _ = await _priced(db, locked)  # rare: the cart or a dish moved while we priced it
+    return q
+
+
+def _shape(rows: list[tuple[GroupItem, str, MenuItem]]) -> list[tuple]:
+    return [(gi.id, gi.qty, mi.price_paise, mi.is_available) for gi, _, mi in rows]
+
+
+async def _priced(db: AsyncSession, g: Group) -> tuple[orders.Quote, list[tuple]]:
+    if g.revoked_at is not None or status_of(g, None) != "open":
+        raise _closed(g, None)
+    rows = await lines(db, g)
     if not rows:
         raise ApiError(422, "empty_cart", "The group cart is empty")
     bad = [str(gi.id) for gi, _, mi in rows if not mi.is_available]
     if bad:
         raise ApiError(409, "items_unavailable", "Remove the sold-out dishes first", {"ids": bad})
+    shape = _shape(rows)
     cap = MAX_QTY * MAX_MEMBERS  # each member's line is capped; the dish total may be more
-    lat, lng = _drop(locked)
+    lat, lng = _drop(g)
     q = await orders.quote(
-        db, locked.restaurant_id, [(mi.id, gi.qty) for gi, _, mi in rows], lat, lng, cap
+        db, g.restaurant_id, [(mi.id, gi.qty) for gi, _, mi in rows], lat, lng, cap
     )
     q.lines = [orders.QuoteLine(mi, gi.qty, name) for gi, name, mi in rows]
-    return q
+    return q, shape
 
 
 async def checked_out(db: AsyncSession, g: Group, order: Order) -> None:
     g.status, g.order_id = "checked_out", order.id
-    event(db, g.id, "checked_out", {"order_id": str(order.id)})
+    await event(db, g.id, "checked_out", {"order_id": str(order.id)})
 
 
 def _drop(g: Group) -> tuple[float, float]:
@@ -472,43 +501,55 @@ async def stream(
     is_disconnected: Callable[[], Awaitable[bool]],
     lifetime_s: int = 280,
     sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
+    listener: Listener | None = None,
 ) -> AsyncIterator[str]:
-    """The open cart, live: every tick re-reads the view and sends it when it changed, so a phone
-    always shows server state (and expiry needs no event). Ends when the cart stops being open;
-    the next connection is the order's stream (routers/groups.py).
-    shortcut: polls every 1 s (a cart is a few small queries); wake it with LISTEN like the order
-    streams if many carts are ever open at once."""
+    """The open cart, live: the whole view, sent when it changed, so a phone always shows server
+    state. Every write logs an event, so a tick reads only the log's `max(seq)` and rebuilds the
+    view when it moved (or every SAFETY_POLL_S, for expiry and opening hours). With LISTEN the
+    loop sleeps until a write's notification; without, that one query runs every second. Ends when
+    the cart stops being open; the next connection is the order's stream (routers/groups.py)."""
     yield "retry: 1000\n\n"
     started = time.monotonic()
     last_ping = started
-    last = ""
-    while True:
-        if await is_disconnected():
-            return
-        if time.monotonic() - started >= lifetime_s:
-            yield 'event: reconnect\ndata: {"after_ms":1000}\n\n'
-            return
-        async with factory() as db:
-            g = await db.get(Group, group_id, populate_existing=True)
-            if g is None or g.revoked_at is not None:
-                yield "event: revoked\ndata: {}\n\n"
+    last, seen, rebuilt = "", -1, 0.0
+    waiter = await listener.subscribe(lambda p: p == f"g:{group_id}") if listener else None
+    try:
+        while True:
+            if await is_disconnected():
                 return
-            # Re-read each tick: a phone that joins after opening the stream becomes a member.
-            v = await view(db, g, await viewer_of(db, g, token, user_id))
-            seq = (
-                await db.execute(
-                    select(func.coalesce(func.max(GroupEvent.seq), 0)).where(
-                        GroupEvent.group_id == group_id
+            if time.monotonic() - started >= lifetime_s:
+                yield 'event: reconnect\ndata: {"after_ms":1000}\n\n'
+                return
+            async with factory() as db:
+                seq = (
+                    await db.execute(
+                        select(func.coalesce(func.max(GroupEvent.seq), 0)).where(
+                            GroupEvent.group_id == group_id
+                        )
                     )
-                )
-            ).scalar_one()
-        body = v.model_dump_json()
-        if body != last:
-            last = body
-            yield f"id: g{seq}\nevent: group\ndata: {body}\n\n"
-        if v.status != "open":
-            return
-        if time.monotonic() - last_ping >= PING_EVERY_S:
-            last_ping = time.monotonic()
-            yield f'event: ping\ndata: {{"at":"{clock.now().isoformat()}"}}\n\n'
-        await sleep(TICK_S)
+                ).scalar_one()
+                if seq != seen or time.monotonic() - rebuilt >= SAFETY_POLL_S:
+                    seen, rebuilt = seq, time.monotonic()
+                    g = await db.get(Group, group_id, populate_existing=True)
+                    if g is None or g.revoked_at is not None:
+                        yield "event: revoked\ndata: {}\n\n"
+                        return
+                    # Re-read: a phone that joins after opening the stream becomes a member.
+                    v = await view(db, g, await viewer_of(db, g, token, user_id))
+                    body = v.model_dump_json()
+                    if body != last:
+                        last = body
+                        yield f"id: g{seq}\nevent: group\ndata: {body}\n\n"
+                    if v.status != "open":
+                        return
+            if time.monotonic() - last_ping >= PING_EVERY_S:
+                last_ping = time.monotonic()
+                yield f'event: ping\ndata: {{"at":"{clock.now().isoformat()}"}}\n\n'
+            if waiter is not None and listener is not None and listener.live:
+                await waiter.wait(min(SAFETY_POLL_S, PING_EVERY_S))
+                await listener.ping()
+            else:
+                await sleep(TICK_S)
+    finally:
+        if waiter is not None and listener is not None:
+            await listener.unsubscribe(waiter)

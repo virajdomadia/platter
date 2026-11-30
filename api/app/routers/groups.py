@@ -1,5 +1,6 @@
 """Order together (06 §C v4): `/groups/{code}` — no account needed to join; the host's session
-for the host's controls. Every route that takes a code counts against one per-IP limit."""
+for the host's browser, the host's controls. A bad code counts against a per-IP limit (guessing);
+a good one against a per-browser one, so a whole office on one address can order together."""
 
 import uuid
 
@@ -8,6 +9,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import schemas as s
+from app.core import notify
 from app.core.config import Settings, current_settings
 from app.core.db import get_session, session_factory
 from app.core.errors import ApiError, not_found
@@ -28,11 +30,16 @@ async def found(
     db: AsyncSession = Depends(get_session),
     settings: Settings = Depends(current_settings),
 ) -> Group:
-    """Unknown and revoked links get the same 404; guessing trips the per-IP limit first."""
-    await limits.hit(db, f"group:{limits.client_ip(request, settings)}", groups.LOOKUPS_PER_MIN)
+    """Unknown and revoked links get the same 404 and trip the per-IP limit; a found one counts
+    per browser (its member cookie, else its address)."""
+    ip = limits.client_ip(request, settings)
     g = await groups.by_code(db, code)
     if g is None:
+        await limits.hit(db, f"group:{ip}", groups.LOOKUPS_PER_MIN)
         raise not_found("This link doesn't work")
+    who = request.cookies.get(groups.COOKIE)
+    key = f"group-hit:{auth.hash_token(who)[:16]}" if who else f"group-hit:{ip}"
+    await limits.hit(db, key, groups.LOOKUPS_PER_MIN)
     return g
 
 
@@ -76,7 +83,9 @@ async def create(
     db: AsyncSession = Depends(get_session),
     settings: Settings = Depends(current_settings),
 ) -> s.GroupView:
-    await limits.hit(db, f"group-new:{user.id}", 10)
+    # Every demo visitor is the one demo customer: count them per address, not as one.
+    who = limits.client_ip(request, settings) if user.is_demo else user.id
+    await limits.hit(db, f"group-new:{who}", 10)
     try:
         restaurant_id = uuid.UUID(body.restaurant_id)
     except ValueError as exc:
@@ -121,8 +130,7 @@ async def quote(
     db: AsyncSession = Depends(get_session),
 ) -> s.QuoteOut:
     """The host's checkout total (nothing is held: checkout prices it again)."""
-    q = await groups.checkout_quote(db, g, who)
-    await db.rollback()  # let go of the group row
+    q = await groups.checkout_quote(db, g, who, lock=False)
     return orders_router.quote_out(q)
 
 
@@ -238,5 +246,6 @@ async def events(
         user.id if user else None,
         is_disconnected=request.is_disconnected,
         lifetime_s=request.app.state.settings.stream_lifetime_s,
+        listener=notify.for_app(request.app),
     )
     return StreamingResponse(body, media_type="text/event-stream", headers=sse.HEADERS)

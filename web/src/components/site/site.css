@@ -637,13 +637,29 @@
   text-decoration: line-through;
   color: var(--muted);
 }
+.group-page .menu-grid {
+  grid-template-columns: 1fr; /* the group page is 640 px wide: two cards squeeze the dish names */
+}
+.tile h2.label {
+  font-size: 11px;
+}
+.group-x {
+  position: relative;
+}
+.group-x::after {
+  content: "";
+  position: absolute;
+  inset: -9px -7px; /* a 44 px touch target around the small chip */
+}
 .totals > .yours {
+  align-items: center;
   background: var(--lav);
   border-radius: var(--r-chip);
   margin: 0 -8px;
   padding: 4px 8px;
 }
 .totals > .group-members {
+  padding: 14px 16px;
   flex-wrap: wrap;
   align-items: center;
   font-weight: 600;

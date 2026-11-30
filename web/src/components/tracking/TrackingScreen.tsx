@@ -204,7 +204,7 @@ export function TrackingScreen({
         ) : ended ? (
           <>
             <b style={{ fontSize: 26 }}>{STATUS_LABEL[status]}</b>
-            <small>{o.reject_reason ?? (status === "expired" ? "Payment wasn't completed in 15 minutes." : "This order won't be made.")}</small>
+            <small>{o.reject_reason ?? (status === "expired" ? (full ? "Payment wasn't completed in 15 minutes." : "This order wasn't placed.") : "This order won't be made.")}</small>
             {full?.refund && (
               <small role="status">
                 {full.refund.status === "processed"
@@ -308,7 +308,7 @@ export function TrackingScreen({
             <div key={n} className={yours ? "yours" : undefined}>
               <span>
                 <span className={`veg ${i.is_veg ? "" : "non"}`} aria-hidden="true" /> {i.qty} × {i.name}
-                {i.member_name && (yours ? <span className="chip lav" style={{ marginLeft: 6 }}>yours</span> : <small className="muted"> · {i.member_name}</small>)}
+                {i.member_name && (yours ? <span className="chip white" style={{ marginLeft: 6 }}>yours</span> : <small className="muted"> · {i.member_name}</small>)}
               </span>
               <span className="num">{inr(i.qty * i.price_paise)}</span>
             </div>

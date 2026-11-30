@@ -20,7 +20,7 @@ export function GroupMembers({ group }: { group: NonNullable<OrderOut["group"]> 
       <div style={{ minWidth: 0 }}>
         <b>Ordered together</b>
         <p style={{ fontSize: 13 }}>{group.members.join(", ")}</p>
-        <small className="muted">The group link shows them this map until a day after delivery.</small>
+        <small className="muted">They follow the rider on the group link until delivery, never your exact address.</small>
       </div>
       <button className="btn small ghost" onClick={copy}>Copy tracking link</button>
     </div>

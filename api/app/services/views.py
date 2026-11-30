@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import schemas as s
 from app.core import clock
 from app.models import (
+    ACTIVE_STATUSES,
     Group,
     GroupMember,
     LegKind,
@@ -32,6 +33,7 @@ from app.services.events import STATUS_KINDS
 
 S = OrderStatus
 PHOTO_W, PHOTO_H = 640, 480
+DOOR_FUZZ_M = 150  # v4: a group member's map never comes closer to the host's door
 
 
 def photo(url: str | None) -> s.Photo | None:
@@ -335,8 +337,28 @@ async def group_of(db: AsyncSession, order: Order) -> s.OrderGroup | None:
 
 
 async def member_order_out(db: AsyncSession, order: Order) -> s.MemberOrderOut:
-    """v4: what a group member may see; every field `MemberOrderOut` doesn't declare is dropped."""
-    return s.MemberOrderOut.model_validate((await order_out(db, order)).model_dump())
+    """v4: what a group member may see; every field `MemberOrderOut` doesn't declare is dropped.
+    The link can be forwarded, so never the host's door: the pin is rounded to ~100 m, the map
+    shows nothing within DOOR_FUZZ_M of it, and a closed order has no map at all."""
+    out = s.MemberOrderOut.model_validate((await order_out(db, order)).model_dump())
+    door = latlng(order.drop_loc)
+    out.drop = s.MemberDrop(lat=round(door[0], 3), lng=round(door[1], 3))
+    if order.status not in ACTIVE_STATUSES:
+        out.legs, out.trail, out.rider_position = [], [], None
+        return out
+    for leg in out.legs:
+        leg.polyline = away_from_door(leg.polyline, door)
+    out.trail = [p for p in out.trail if routing.haversine((p[0], p[1]), door) > DOOR_FUZZ_M]
+    pos = out.rider_position
+    if pos is not None and routing.haversine((pos.lat, pos.lng), door) <= DOOR_FUZZ_M:
+        out.rider_position = None
+    return out
+
+
+def away_from_door(polyline: str, door: tuple[float, float]) -> str:
+    return routing.encode(
+        [p for p in routing.decode(polyline) if routing.haversine(p, door) > DOOR_FUZZ_M]
+    )
 
 
 async def refund_of(db: AsyncSession, order_id: uuid.UUID) -> s.RefundOut | None:
