@@ -96,7 +96,8 @@ export function RiderApp() {
     if (name === "ping" || name === "ready") return;
     window.clearTimeout(debounce.current);
     debounce.current = window.setTimeout(() => void load(), 250);
-  });
+    // A rider waits for offers with the phone in a mount, untouched: never paused.
+  }, { keepWhenIdle: true });
 
   // v3 offline queue: a tap that can't reach the API waits in IndexedDB and replays, in tap order,
   // with its Idempotency-Key once the phone is back online (the API never applies it twice).

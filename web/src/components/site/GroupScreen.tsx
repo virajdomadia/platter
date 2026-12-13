@@ -135,7 +135,7 @@ export function GroupScreen({ code, fresh = false }: { code: string; fresh?: boo
         </div>
         {open && (
           <div className="row" style={{ flexWrap: "wrap", gap: 6 }}>
-            {stream.connected && !stream.stale ? <span className="chip mint live">Live</span> : <span className="chip peach">{stream.lastFrameAt ? "Reconnecting…" : "Connecting…"}</span>}
+            {stream.paused ? <span className="chip lemon">Paused · tap to resume</span> : stream.connected && !stream.stale ? <span className="chip mint live">Live</span> : <span className="chip peach">{stream.lastFrameAt ? "Reconnecting…" : "Connecting…"}</span>}
             {view.expires_at && <span className="chip white">Open until {clock(view.expires_at)}</span>}
           </div>
         )}

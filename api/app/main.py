@@ -53,8 +53,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         origin = request.headers.get("origin")
         web = app.state.settings.web_url.rstrip("/")
         if request.method not in ("GET", "HEAD", "OPTIONS") and origin and origin != web:
-            return envelope(403, "forbidden", "Cross-site request refused")
-        return await call_next(request)
+            response = envelope(403, "forbidden", "Cross-site request refused")
+        else:
+            response = await call_next(request)
+        # Kept out of search (2026-12-13); public/robots.txt turns crawlers away before they
+        # reach this function at all.
+        response.headers["X-Robots-Tag"] = "noindex, nofollow"
+        return response
 
     for r in (system, auth, discovery, addresses, orders, groups, restaurant, rider, admin, push):
         app.include_router(r.router)

@@ -25,7 +25,7 @@ def fake_http(monkeypatch: pytest.MonkeyPatch, handler) -> list[httpx.Request]: 
         kwargs["transport"] = httpx.MockTransport(record)
         return real(*args, **kwargs)
 
-    monkeypatch.setattr(razorpay.httpx, "AsyncClient", client)
+    monkeypatch.setattr(httpx, "AsyncClient", client)
     return seen
 
 

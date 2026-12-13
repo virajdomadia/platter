@@ -10,7 +10,6 @@
 
 import logging
 
-import httpx
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -112,6 +111,8 @@ async def _photon(path: str, params: dict) -> list[dict] | None:
     settings = get_settings()
     if settings.photon_url == "off":
         return None
+    import httpx  # here, not at the top: it costs every cold start and few requests geocode
+
     try:
         async with httpx.AsyncClient(
             timeout=4.0, headers={"User-Agent": settings.user_agent}

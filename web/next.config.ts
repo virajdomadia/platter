@@ -44,8 +44,9 @@ const nextConfig: NextConfig = {
   // off so no request can spend Vercel Hobby's monthly image transformations.
   images: { unoptimized: true },
   async headers() {
+    // `X-Robots-Tag`: kept out of search on purpose, images and files included (see app/robots.ts).
     return [
-      { source: "/:path*", headers: securityHeaders },
+      { source: "/:path*", headers: [...securityHeaders, { key: "X-Robots-Tag", value: "noindex, nofollow" }] },
       { source: "/sw.js", headers: [{ key: "Cache-Control", value: "no-cache" }] },
     ];
   },

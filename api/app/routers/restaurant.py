@@ -5,7 +5,6 @@ import logging
 import uuid
 from zoneinfo import ZoneInfo
 
-import httpx
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy import func, select
@@ -206,6 +205,8 @@ async def revalidate(settings: Settings, slug: str) -> None:
     """Tell the web to drop its cached copy of the restaurant page (best effort)."""
     if not settings.revalidate_secret:
         return
+    import httpx  # here, not at the top: it costs every cold start
+
     try:
         async with httpx.AsyncClient(timeout=3) as client:
             await client.post(

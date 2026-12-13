@@ -159,7 +159,7 @@ export function TrackingScreen({
           </p>
         </div>
         <div className="row" style={{ marginLeft: "auto", flexWrap: "wrap", justifyContent: "flex-end" }}>
-          {!ended && !delivered && (stream.connected && !stream.stale ? <span className="chip mint live">Live</span> : <span className="chip peach">{stream.lastFrameAt ? "Reconnecting…" : "Connecting…"}</span>)}
+          {!ended && !delivered && (stream.paused ? <span className="chip lemon">Paused · tap to resume</span> : stream.connected && !stream.stale ? <span className="chip mint live">Live</span> : <span className="chip peach">{stream.lastFrameAt ? "Reconnecting…" : "Connecting…"}</span>)}
           {full && !ended && !delivered && (
             <PushOptIn compact>get a notification when it is accepted, on the way and delivered, even with this tab closed</PushOptIn>
           )}

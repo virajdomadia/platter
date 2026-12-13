@@ -5,12 +5,19 @@ import type { RestaurantOut } from "@/lib/api";
 import { serverFetch } from "@/lib/server";
 import "@/components/site/site.css";
 
-// Cached per restaurant (tag `restaurant:{slug}`, 5 min); the API revalidates the tag the moment the
-// kitchen switches a dish off, so a sold-out dish disappears on the next request.
+// ISR: no page is rendered at build (the deploy never wakes the API); each renders on its first
+// visit and is served from Vercel's CDN for a day. The API revalidates the tag `restaurant:{slug}`
+// the moment the kitchen edits the menu or switches a dish off, so that still shows on the next
+// request; open/closed, distance and fresh availability come from the screen's own fetch for the pin.
+export const revalidate = 86400;
+export function generateStaticParams() {
+  return [];
+}
+
 async function load(slug: string) {
   const { status, data } = await serverFetch<RestaurantOut>(`/restaurants/${encodeURIComponent(slug)}`, {
     tags: [`restaurant:${slug}`, "restaurants"],
-    revalidate: 300,
+    revalidate: 86400,
   });
   if (status === 404) notFound();
   return data;
