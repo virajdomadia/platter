@@ -7,8 +7,6 @@ import logging
 import math
 from dataclasses import dataclass
 
-import httpx
-
 from app.core.config import get_settings
 
 log = logging.getLogger(__name__)
@@ -159,6 +157,8 @@ async def fetch_osrm(points: list[LatLng]) -> dict | None:
     coords = ";".join(f"{lng:.6f},{lat:.6f}" for lat, lng in points)
     url = f"{settings.osrm_url}/route/v1/driving/{coords}"
     params = {"overview": "full", "geometries": "polyline", "steps": "false"}
+    import httpx  # here, not at the top: it costs every cold start and few requests route
+
     try:
         async with httpx.AsyncClient(
             timeout=OSRM_TIMEOUT_S, headers={"User-Agent": settings.user_agent}

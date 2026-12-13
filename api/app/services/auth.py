@@ -10,9 +10,8 @@ import hashlib
 import secrets
 import uuid
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
-from argon2 import PasswordHasher
-from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
 from fastapi import Depends, Request, Response
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -23,26 +22,37 @@ from app.core.db import get_session
 from app.core.errors import ApiError, not_found
 from app.models import Restaurant, Rider, Role, Session, User
 
+if TYPE_CHECKING:
+    from argon2 import PasswordHasher
+
 COOKIE = "pl_session"
 SESSION_TTL = dt.timedelta(days=30)
 DEMO_SESSION_TTL = dt.timedelta(days=1)
 
-_hasher = PasswordHasher()
+
+@functools.cache
+def _hasher() -> "PasswordHasher":
+    """argon2 loads on the first password check, not on every cold start."""
+    from argon2 import PasswordHasher
+
+    return PasswordHasher()
 
 
 @functools.cache
 def _dummy_hash() -> str:
-    return _hasher.hash("platter-no-such-user")
+    return _hasher().hash("platter-no-such-user")
 
 
 def hash_password(password: str) -> str:
-    return _hasher.hash(password)
+    return _hasher().hash(password)
 
 
 def verify_password(stored: str | None, password: str) -> bool:
     """Always runs the full argon2 cost, so timing does not reveal which emails exist."""
+    from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
+
     try:
-        _hasher.verify(stored or _dummy_hash(), password)
+        _hasher().verify(stored or _dummy_hash(), password)
     except (VerifyMismatchError, VerificationError, InvalidHashError):
         return False
     return bool(stored)

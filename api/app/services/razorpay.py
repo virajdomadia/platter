@@ -10,12 +10,16 @@ only the order's own payment and never keeps any other.
 import hashlib
 import hmac
 import logging
-
-import httpx
+from typing import TYPE_CHECKING
 
 from app.core.config import Settings
 from app.core.errors import ApiError
 
+if TYPE_CHECKING:
+    import httpx
+
+# httpx is imported inside each call: most requests never pay Razorpay, and importing it costs
+# every cold start.
 API = "https://api.razorpay.com/v1"
 log = logging.getLogger(__name__)
 
@@ -26,6 +30,8 @@ async def create_order(settings: Settings, *, amount_paise: int, receipt: str) -
             503, "payments_off", "Online payment is switched off — choose cash on delivery"
         )
     assert settings.razorpay_key_secret is not None  # noqa: S101
+    import httpx
+
     try:
         async with httpx.AsyncClient(timeout=10) as client:
             r = await client.post(
@@ -51,7 +57,7 @@ def _auth(settings: Settings) -> tuple[str, str]:
     return settings.razorpay_key_id or "", settings.razorpay_key_secret.get_secret_value()
 
 
-def _refused(what: str, payment_id: str, r: httpx.Response) -> None:
+def _refused(what: str, payment_id: str, r: "httpx.Response") -> None:
     """Log Razorpay's own reason (code + description; never keys or customer details)."""
     try:
         err = r.json().get("error", {})
@@ -73,6 +79,8 @@ async def capture(settings: Settings, payment_id: str, amount_paise: int) -> Non
     has decided the payment is the order's. A payment that is already captured counts as done, so
     a verify + webhook race (or an account with auto-capture on) is harmless."""
     auth = _auth(settings)
+    import httpx
+
     try:
         async with httpx.AsyncClient(timeout=10) as client:
             r = await client.post(
@@ -98,6 +106,8 @@ async def release(settings: Settings, payment_id: str, amount_paise: int, *, rec
     and the bank releases the hold. Already `captured` (auto-capture): refunded in full now.
     Returns the payment's status as found; raises 502 if Razorpay can't say (a webhook retries)."""
     auth = _auth(settings)
+    import httpx
+
     try:
         async with httpx.AsyncClient(timeout=10) as client:
             got = await client.get(f"{API}/payments/{payment_id}", auth=auth)
@@ -112,7 +122,7 @@ async def release(settings: Settings, payment_id: str, amount_paise: int, *, rec
 
 
 async def _existing_refund(
-    client: httpx.AsyncClient, auth: tuple[str, str], payment_id: str, amount_paise: int
+    client: "httpx.AsyncClient", auth: tuple[str, str], payment_id: str, amount_paise: int
 ) -> str | None:
     """A full refund Razorpay already has for this payment (not a failed one), or None."""
     got = await client.get(f"{API}/payments/{payment_id}/refunds", auth=auth)
@@ -129,6 +139,8 @@ async def refund(settings: Settings, payment_id: str, amount_paise: int, *, rece
     so a retry records the refund that happened instead of a refusal. Razorpay refuses to refund
     more than was captured, the last backstop against paying out twice."""
     auth = _auth(settings)
+    import httpx
+
     try:
         async with httpx.AsyncClient(timeout=10) as client:
             done = await _existing_refund(client, auth, payment_id, amount_paise)
