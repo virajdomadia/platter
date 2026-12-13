@@ -34,6 +34,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: { ref: '${{ env.SHA }}' }
+      # The same Python minor version as the function runtime: vercel_pyc.py compiles bytecode for it.
       - uses: actions/setup-python@v5
         with: { python-version-file: api/.python-version }
       - uses: astral-sh/setup-uv@v6
@@ -42,6 +43,10 @@ jobs:
       - run: npm install --global vercel@52.2.1
       - run: vercel pull --yes --environment=production --token="${{ secrets.VERCEL_TOKEN }}"
       - run: vercel build --prod --token="${{ secrets.VERCEL_TOKEN }}"
+      # Vercel bundles no .pyc and the function's disk is read-only, so every cold start recompiled
+      # every module it imports (about two thirds of its CPU). Ship the bytecode instead.
+      - name: Ship compiled bytecode (cold starts skip recompiling)
+        run: python scripts/vercel_pyc.py
       - run: vercel deploy --prebuilt --archive=tgz --prod --token="${{ secrets.VERCEL_TOKEN }}"
       - name: Smoke test (api + PostGIS)
         run: |
