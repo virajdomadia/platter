@@ -1,5 +1,5 @@
 // The API calls this when a kitchen switches a dish on or off, so the cached restaurant page
-// refreshes at once instead of after its 5-minute window.
+// refreshes at once instead of after its one-day window.
 import { revalidateTag } from "next/cache";
 import { NextResponse } from "next/server";
 
