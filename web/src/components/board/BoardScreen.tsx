@@ -183,7 +183,8 @@ export function BoardScreen() {
       const f = raw as RiderFrame;
       setData((d) => (d ? patchRider(d, f) : d));
     }
-  });
+    // A kitchen watches the board hands-free and waits for the new-order chime: never paused.
+  }, { keepWhenIdle: true });
 
   const healthy = stream.connected && !stream.stale;
   useEffect(() => {

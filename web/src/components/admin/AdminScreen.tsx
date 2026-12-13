@@ -73,7 +73,7 @@ export function AdminScreen() {
             Payouts
           </Link>
           <span className={`chip ${live ? "live" : "peach"}`} role="status">
-            {live ? "Live" : "Reconnecting…"}
+            {live ? "Live" : stream.paused ? "Paused · move to resume" : "Reconnecting…"}
           </span>
         </RoleBar>
       </div>

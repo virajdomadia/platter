@@ -2,7 +2,9 @@
 // reconnect and the API replays exactly what was missed from `order_events`, so there is nothing
 // to do on `reconnect` but let it happen. A banner appears if no frame (not even `ping`) arrives for
 // 45 s. A hidden tab closes its stream (each one keeps a server function busy) and reopens it with
-// `?since=` the last id when shown again, so nothing is missed.
+// `?since=` the last id when shown again, so nothing is missed. So does a tab nobody has touched for
+// 15 min (`paused`), until the next tap, key, scroll or mouse move; screens meant to be watched
+// hands-free (the kitchen board, the rider app) opt out with `keepWhenIdle`.
 "use client";
 
 import { useEffect, useReducer, useRef, useState } from "react";
@@ -27,17 +29,52 @@ export const EVENTS = [
 ] as const;
 export type EventName = (typeof EVENTS)[number];
 
-export type StreamState = { connected: boolean; stale: boolean; lastFrameAt: number };
+export type StreamState = { connected: boolean; stale: boolean; lastFrameAt: number; paused: boolean };
+
+export const IDLE_MS = 15 * 60_000;
+const ACTIVITY = ["pointerdown", "pointermove", "keydown", "wheel", "touchstart", "scroll"] as const;
+
+/** Whether nobody has touched this tab for `IDLE_MS` (never, when `enabled` is false). */
+function useIdle(enabled: boolean): boolean {
+  const [idle, setIdle] = useState(false);
+  useEffect(() => {
+    if (!enabled) {
+      setIdle(false);
+      return;
+    }
+    let last = Date.now();
+    const active = () => {
+      last = Date.now();
+      setIdle(false);
+    };
+    const onVisible = () => {
+      if (document.visibilityState === "visible") active();
+    };
+    ACTIVITY.forEach((e) => window.addEventListener(e, active, { passive: true }));
+    document.addEventListener("visibilitychange", onVisible);
+    const check = window.setInterval(() => {
+      if (Date.now() - last >= IDLE_MS) setIdle(true);
+    }, 30_000);
+    return () => {
+      ACTIVITY.forEach((e) => window.removeEventListener(e, active));
+      document.removeEventListener("visibilitychange", onVisible);
+      window.clearInterval(check);
+    };
+  }, [enabled]);
+  return idle;
+}
 
 /** Opens `url` and calls `onEvent(name, data)` for every frame. */
 export function useEventStream(
   url: string | null,
   onEvent: (name: EventName, data: unknown) => void,
+  { keepWhenIdle = false }: { keepWhenIdle?: boolean } = {},
 ): StreamState {
   const handler = useRef(onEvent);
   handler.current = onEvent;
-  const [state, setState] = useState<StreamState>({ connected: false, stale: false, lastFrameAt: 0 });
+  const [state, setState] = useState<Omit<StreamState, "paused">>({ connected: false, stale: false, lastFrameAt: 0 });
   const [visible, setVisible] = useState(true);
+  const idle = useIdle(!keepWhenIdle);
   const lastId = useRef<{ url: string; id: string } | null>(null);
 
   useEffect(() => {
@@ -47,7 +84,7 @@ export function useEventStream(
   }, []);
 
   useEffect(() => {
-    if (!url || !visible) return;
+    if (!url || !visible || idle) return;
     const since = lastId.current?.url === url ? lastId.current.id : null;
     const es = new EventSource(since ? `${url}${url.includes("?") ? "&" : "?"}since=${encodeURIComponent(since)}` : url, {
       withCredentials: true,
@@ -80,9 +117,11 @@ export function useEventStream(
       listeners.forEach(([name, fn]) => es.removeEventListener(name, fn as EventListener));
       es.close();
     };
-  }, [url, visible]);
+  }, [url, visible, idle]);
 
-  return state;
+  // A paused stream is closed: never "Live", and no "Reconnecting…" either.
+  const paused = idle && url !== null;
+  return paused ? { ...state, connected: false, stale: false, paused } : { ...state, paused };
 }
 
 // --- the tracking page -------------------------------------------------------------------------
