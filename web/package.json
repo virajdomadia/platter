@@ -12,6 +12,8 @@
     "gen:api": "node scripts/gen-api.mjs"
   },
   "dependencies": {
+    "@vercel/analytics": "2.0.1",
+    "@vercel/speed-insights": "2.1.1",
     "maplibre-gl": "5.24.1",
     "next": "15.5.29",
     "react": "19.1.0",
