@@ -1,5 +1,5 @@
-// What page addresses Vercel Web Analytics may see. Order ids and group-cart codes (`/o/{code}` is a
-// capability link) never leave, nor does any query or hash (`?next=`, search, filters).
+// What page addresses Vercel Web Analytics and Speed Insights may see. Order ids and group-cart codes
+// (`/o/{code}` is a capability link) never leave, nor does any query or hash (`?next=`, search, filters).
 
 /** The path with anything that could be an id or a code replaced by `[id]`; restaurant slugs stay. */
 export function cleanPath(pathname: string): string {
