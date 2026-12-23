@@ -3,7 +3,7 @@ with what was dropped explained; one rating per delivered order, and a demo visi
 moves a public score."""
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import event, text
 
 from app.core import clock
 from app.models import Order, OrderStatus
@@ -42,6 +42,14 @@ async def test_cuisine_veg_and_sort(world, client):
     stars = [c["rating"] or 0 for c in by_rating]
     assert stars == sorted(stars, reverse=True)
     assert (await client.get(f"/restaurants?{PIN}&sort=cheapest")).status_code == 422
+
+
+async def test_the_list_never_asks_the_database_once_per_kitchen(world, client, engine):
+    sent: list[str] = []
+    event.listen(engine.sync_engine, "before_cursor_execute", lambda *args: sent.append(args[2]))
+    cards = (await client.get(f"/restaurants?{PIN}")).json()
+    assert len(cards) > 3
+    assert len(sent) <= 3, sent
 
 
 async def delivered(db, email: str = "ananya@platter.demo", slug: str = "dosa-camp") -> Order:  # type: ignore[no-untyped-def]
