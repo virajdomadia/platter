@@ -101,7 +101,9 @@ async def open_restaurants_near(
         .scalars()
         .all()
     )
-    found = [r for r in [await db.get(Restaurant, rid) for rid in rows] if r and orders.is_open(r)]
+    near = (await db.execute(select(Restaurant).where(Restaurant.id.in_(rows)))).scalars()
+    by_id = {r.id: r for r in near}
+    found = [by_id[rid] for rid in rows if orders.is_open(by_id[rid])]
     if prefer:
         found.sort(key=lambda r: prefer.index(r.slug) if r.slug in prefer else len(prefer))
     return found
@@ -183,18 +185,22 @@ async def _set_leg(
 
 
 async def _track(db: AsyncSession, order: Order, leg: RiderLeg, until: dt.datetime) -> None:
-    """The trail a sim would have left: a point every 3 s along the leg up to `until`."""
+    """The trail a sim would have left: a point every 3 s along the leg up to `until`. Sent as
+    one batch: a round trip per point made a demo login wait seconds."""
+    points = []
     t = leg.started_at
     while t <= until:
         p, _, _ = sim.position_on_leg(leg, t)
+        points.append({"o": order.id, "r": leg.rider_id, "at": t, "lat": p[0], "lng": p[1]})
+        t += dt.timedelta(seconds=3)
+    if points:
         await db.execute(
             text(
                 "insert into rider_track (order_id, rider_id, at, loc) values (:o, :r, :at,"
                 " ST_SetSRID(ST_MakePoint(:lng, :lat), 4326)::geography)"
             ),
-            {"o": order.id, "r": leg.rider_id, "at": t, "lat": p[0], "lng": p[1]},
+            points,
         )
-        t += dt.timedelta(seconds=3)
 
 
 async def stage(
