@@ -5,7 +5,7 @@ for the next."""
 import datetime as dt
 
 import pytest
-from sqlalchemy import func, select, text
+from sqlalchemy import event, func, select, text
 
 from app.core import clock
 from app.models import Order, OrderStatus, Rider, RiderPosition, RiderTrack
@@ -247,3 +247,17 @@ async def test_nobody_can_sign_up_into_the_demo_domains(world, client):
             "/auth/sign-up", json={"email": email, "password": "long enough", "name": "Eve"}
         )
         assert r.status_code == 422
+
+
+async def test_a_demo_login_sends_the_riders_trail_as_one_batch(world, client, engine):
+    trails: list[str] = []
+
+    def seen(_conn, _cursor, statement, *_):  # type: ignore[no-untyped-def]
+        if "insert into rider_track" in statement.lower():
+            trails.append(statement)
+
+    event.listen(engine.sync_engine, "before_cursor_execute", seen)
+    assert (await client.post("/auth/demo", json={"as": "customer"})).status_code == 200
+    points = await world.execute(text("select count(*) from rider_track"))
+    assert points.scalar_one() > 5  # an order on the way, with a trail behind its rider
+    assert len(trails) == 1
