@@ -15,7 +15,7 @@ flowchart LR
   RN["Rider · native app (v3, Expo)<br/>background location → POST · Expo push · offline queue"]
   subgraph Vercel
     WEB[web · platter<br/>Next.js: pages · MapLibre · rewrites /api/* →]
-    API[api · platter-api<br/>FastAPI bom1 · maxDuration 300<br/>REST · state machine · dispatch · sim · stream loop · webhooks]
+    API[api · platter-api<br/>FastAPI sin1 · maxDuration 300<br/>REST · state machine · dispatch · sim · stream loop · webhooks]
   end
   PG[("Neon Postgres + PostGIS<br/>users · restaurants · menu · orders · order_events (bus)<br/>riders · rider_positions · rider_track · rider_legs")]
   BL[Vercel Blob<br/>dish photos · covers]
@@ -117,7 +117,7 @@ rider-app/           Expo SDK · TypeScript · expo-router
 ```
 
 ## 5. Deployment topology
-- Two Vercel projects per repo: `platter` (root `web/`) and `platter-api` (root `api/`, FastAPI preset, `bom1`, `maxDuration: 300` in `vercel.json`). `web/next.config.ts` rewrites `/api/:path*` → `API_URL`; cookies are first-party; `EventSource` is same-origin; no CORS.
+- Two Vercel projects per repo: `platter` (root `web/`) and `platter-api` (root `api/`, FastAPI preset, `sin1` (next to the Neon database), `maxDuration: 300` in `vercel.json`). `web/next.config.ts` rewrites `/api/:path*` → `API_URL`; cookies are first-party; `EventSource` is same-origin; no CORS.
 - Neon: one project with PostGIS enabled; `main` = production, a `dev` branch for local; `DATABASE_DIRECT_URL` (unpooled) only for the v3 listener. CI uses `postgis/postgis:17-3.5`.
 - Blob store on `platter-api`; `NEXT_PUBLIC_BLOB_HOST` in `remotePatterns`.
 - Razorpay test mode; webhook → `https://platter.virajdomadia.com/api/webhooks/razorpay` (via the web rewrite).

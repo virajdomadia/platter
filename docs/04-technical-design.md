@@ -7,7 +7,7 @@
 |---|---|---|
 | web/ | Next.js 15 App Router · TypeScript strict · Tailwind 4 · pnpm | UI only; `/api/*` rewritten to the API so cookies are same-origin and `EventSource` is first-party. New: **`maplibre-gl`** (dynamic import, only on map pages), `polyline` decode in `lib/geo.ts` |
 | rider-app/ (v3) | Expo (React Native, TypeScript) · `expo-location` + `expo-task-manager` · `react-native-maps` · `expo-notifications` · `react-native-sse` | Same API, bearer session; Android APK via EAS + Expo Go, no store listing; the PWA stays as the fallback |
-| api/ | FastAPI (Python 3.12, uv) · SQLAlchemy 2.0 async (asyncpg) + **GeoAlchemy2** + Alembic · pydantic · pytest | Vercel FastAPI preset, `bom1`, `maxDuration` 300. New: `httpx` (OSRM, Photon, Razorpay), `razorpay`, `polyline`, `pywebpush` (v2) |
+| api/ | FastAPI (Python 3.12, uv) · SQLAlchemy 2.0 async (asyncpg) + **GeoAlchemy2** + Alembic · pydantic · pytest | Vercel FastAPI preset, `sin1`, `maxDuration` 300. New: `httpx` (OSRM, Photon, Razorpay), `razorpay`, `polyline`, `pywebpush` (v2) |
 | Data | **Neon Postgres + PostGIS** | `create extension postgis` in `0001_v1`; geography columns + GIST; `order_events` is the bus |
 | Realtime | **SSE from FastAPI** (`StreamingResponse`, `text/event-stream`) | One loop in `services/stream.py`; 1-s tick (v3: `LISTEN/NOTIFY` wake-up, still reading the log by seq), 280-s lifetime, `Last-Event-ID` replay |
 | Maps | MapLibre GL JS + **OpenFreeMap** (`tiles.openfreemap.org/styles/liberty`) | No key, no quota; a dark style for the rider app derived from `positron` by a script into `web/public/map-dark.json` |

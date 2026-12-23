@@ -10,7 +10,7 @@
 
 import logging
 
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import schemas as s
@@ -74,11 +74,11 @@ async def nearby(
             },
         )
     ).all()
-    out = []
-    for rid, distance in rows:
-        r = await db.get(Restaurant, rid)
-        assert r is not None  # noqa: S101
-        out.append(views.restaurant_card(r, distance_m=round(distance)))
+    # One query for all of them: a get per kitchen was a database round trip each.
+    ids = [rid for rid, _ in rows]
+    found = (await db.execute(select(Restaurant).where(Restaurant.id.in_(ids)))).scalars()
+    by_id = {r.id: r for r in found}
+    out = [views.restaurant_card(by_id[rid], distance_m=round(d)) for rid, d in rows]
     # Orderable first, then closed, then too far; within each by the chosen sort.
     rank = {None: 0, "closed": 1, "too_far": 2}
     by = {

@@ -1,7 +1,7 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "regions": [
-    "bom1"
+    "sin1"
   ],
   "ignoreCommand": "exit 0",
   "git": {
